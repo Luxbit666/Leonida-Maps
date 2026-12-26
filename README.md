@@ -75,25 +75,28 @@ Tested with the Xbox Series version of the game, started through VODKA 0.9.2. Ot
 
 ## Installation
 
-1. Copy the contents of `scripts/` into the `scripts/` folder of your VISE runner. Keep the folders as they are:
+1. Close the game.
+2. Download `Leonida-Maps-vX.Y.Z.zip` from the [latest release](https://github.com/Luxbit666/Leonida-Maps/releases/latest).
+3. Extract it into the folder of your VISE runner, where `scripts/` and `plugins/` already are. It adds:
 
    ```text
+   plugins/lmaps_gps.asi
    scripts/leonida_maps.luau
+   scripts/leonida_maps/
    scripts/lib/lmaps_*.luau
-   scripts/leonida_maps/icon.png, splash.png
    ```
 
-2. Build the plugin (see below) and copy `lmaps_gps.asi` into the `plugins/` folder next to `scripts/`.
-3. Restart the game. **Leonida Maps** appears on the phone's home screen.
+4. Start the game. **Leonida Maps** appears on the phone's home screen.
 
 Without the plugin the app still opens, but walking and transit lines are not drawn, and there are no live vehicle
 positions or nearby rentals.
 
-To uninstall, delete the same files.
+To update, extract the new version over the old one. To uninstall, delete the files listed above and
+`scripts/.data/leonida_maps.json`, which stores your learned speeds.
 
 ### Building the plugin
 
-You need MinGW-w64 GCC and `vise.h` from the VISE repository (`sdk/include`).
+Only needed if you want to change it. You need MinGW-w64 GCC and `vise.h` from the VISE repository (`sdk/include`).
 
 ```bash
 cd plugin
