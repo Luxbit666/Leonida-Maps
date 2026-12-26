@@ -332,7 +332,7 @@ VISE_PLUGIN_ENTRY(const vise_host_api_v1 *host, vise_plugin_info_v1 *info)
     int vehicles = vehicle_init(host);
     logf_info("[LGPS] ready: listening for lmaps.gps.start%s%s%s", transit ? ", lmaps.transit.request" : "",
               wide ? ", lmaps.nav.wide" : "", vehicles ? ", lmaps.vehicles.request" : "");
-    static const char NAME[] = "Leonida Maps GPS", VER[] = "0.4.0", AUTHOR[] = "GoogleMap_in_Leonida";
+    static const char NAME[] = "Leonida Maps GPS", VER[] = "0.4.0", AUTHOR[] = "Luxbit666";
     *info = (vise_plugin_info_v1){sizeof(*info), VISE_ABI_MAJOR, VISE_ABI_MINOR,
                                   {NAME, sizeof NAME - 1}, {VER, sizeof VER - 1}, {AUTHOR, sizeof AUTHOR - 1}};
     return VISE_OK;
