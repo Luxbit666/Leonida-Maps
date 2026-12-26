@@ -1,0 +1,115 @@
+# Leonida Maps
+
+A navigation app for the in-game phone in GTA VI, made for getting around by public transport. Set a waypoint, open the
+app, and compare buses, trains, walking, cycling and driving, with arrival times on the game clock.
+
+![Leonida Maps](scripts/leonida_maps/splash.png)
+
+## Why I made this
+
+GTA VI has a wonderful public transport system: city buses, light rail, trains and coaches that really run across
+Leonida. Yet most of us hardly ever use it. It is hard to know which line to take, when it comes, or even how to find the
+right platform.
+
+Leonida Maps is my attempt to change that. It tells you when the next bus or train arrives, leads you to the right
+platform, even inside a station you have never been to, and works out a sensible way to make the whole trip. I hope it
+gives you a reason to leave the car behind and see Leonida from a train window.
+
+## Features
+
+### Public transport
+
+- **Live arrival times.** Predictions come from where the vehicles really are, not from a timetable. In my tests the
+  median error for buses was about 0.6 real minutes.
+- **The whole trip, not just the ride.** Plans cover buses, trains and coaches, with up to one transfer, the fare, and the
+  time spent walking, waiting and riding. Bus and train rides appear on the map as a green line before you leave.
+- **Guidance on the way.** Messages on your phone tell you when your vehicle is here, when to get off, and when you are on
+  the wrong line or have missed your stop.
+- **Already on board?** Open the app on a moving bus or train and it plans from there.
+
+### Walking in 3D
+
+- **Lines that know about height.** The red line follows pavements, footbridges, stairs and platforms, indoors as well as
+  outdoors, so it can lead you through an unfamiliar station to the correct platform.
+- **Elevators.** Routes can use more than 450 elevators, even one tower's down and another's up. When you step in, the app
+  tells you which floor to choose.
+
+### Bikes, scooters and your own car
+
+- **Rentals.** Find a parked Lombike or electric scooter nearby, see the price, and follow the line to it.
+- **Combined trips.** Ride to the station, or from the last stop to your destination. You can also drive your own car to
+  the station and take the train from there.
+
+### Choosing a way to go
+
+- **Picks.** An algorithm compares walking, cycling, driving and public transport. It weighs time, cost, transfers and how
+  far you have to walk, and leans towards public transport, because that is the point of this mod.
+- **It learns from you.** Estimates adapt to how fast you walk and drive, and are remembered between sessions.
+- **You decide.** The app suggests, but never switches your route by itself.
+
+## Requirements
+
+- GTA VI build 1.0.2.1
+- [VISE](https://github.com/letilav0/VISE) 1.0.0
+
+Tested with the Xbox Series version of the game, started through VODKA 0.9.2. Other versions are untested.
+
+## Installation
+
+1. Copy the contents of `scripts/` into the `scripts/` folder of your VISE runner. Keep the folders as they are:
+
+   ```text
+   scripts/leonida_maps.luau
+   scripts/lib/lmaps_*.luau
+   scripts/leonida_maps/icon.png, splash.png
+   ```
+
+2. Build the plugin (see below) and copy `lmaps_gps.asi` into the `plugins/` folder next to `scripts/`.
+3. Restart the game. **Leonida Maps** appears on the phone's home screen.
+
+Without the plugin the app still opens, but walking and transit lines are not drawn, and there are no live vehicle
+positions or nearby rentals.
+
+To uninstall, delete the same files.
+
+### Building the plugin
+
+You need MinGW-w64 GCC and `vise.h` from the VISE repository (`sdk/include`).
+
+```bash
+cd plugin
+gcc -std=c11 -O2 -Wall -Wextra -shared -static-libgcc -I <VISE>/sdk/include \
+    -o lmaps_gps.asi lmaps_gps.c transit_feed.c nav_wide.c vehicle_feed.c
+```
+
+The plugin draws lines through the game's GPS and reads vehicle positions from memory. It writes to game memory in one
+place only: a flag that allows longer walking paths. It checks the game's code before it reads or writes, and the
+features that depend on it turn themselves off on other game versions.
+
+## Controls
+
+| | Controller | Keyboard |
+|---|---|---|
+| Move the selection | D-pad up / down | Up / Down |
+| Change page | LB / RB or D-pad left / right | Left / Right |
+| Select | A | Enter |
+| Close the app | B | Backspace |
+
+## Known issues
+
+- On the way to a stop, the app sometimes shows the next vehicle although you can still catch the current one.
+- Riding times on the Mule City Line are about 50 seconds too short.
+- Walking next to a slow coach can be mistaken for being on it.
+- Around water or large empty areas, walking routes can be much longer than necessary.
+
+## Project layout
+
+- `scripts/leonida_maps.luau`: main script, schedules the modules
+- `scripts/lib/`: modules (`lmaps_walk*`, `lmaps_transit*`, `lmaps_drive*`, `lmaps_ui`, ...) and generated data
+- `plugin/`: source of `lmaps_gps.asi`
+
+## License
+
+[MIT](LICENSE). Exceptions and credits are in [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).
+
+This is an unofficial fan project. It is not affiliated with Rockstar Games, Take-Two Interactive or Google.
