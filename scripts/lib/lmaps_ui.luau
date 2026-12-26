@@ -137,12 +137,15 @@ local function ride_text(r: { [string]: any }): string
     if r.stops <= 2 then
         return dir
     end
-    local edge = if r.stop == r.stops then "top stop" elseif r.stop == 1 then "lowest stop" else nil
-    local where = edge or ("stop " .. r.stop .. " of " .. r.stops .. " from the bottom")
     if r.name ~= nil then
-        return dir .. " to " .. r.name .. " (" .. where .. ")"
+        return dir .. " to " .. r.name
     end
-    return dir .. " to " .. (if edge ~= nil then "the " else "") .. where
+    if r.stop == r.stops then
+        return dir .. " to the top stop"
+    elseif r.stop == 1 then
+        return dir .. " to the lowest stop"
+    end
+    return dir .. " to stop " .. r.stop .. " of " .. r.stops .. " from the bottom"
 end
 
 local function find_phone(): any
