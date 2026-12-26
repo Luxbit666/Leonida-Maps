@@ -3,7 +3,15 @@
 A navigation app for the in-game phone in GTA VI, made for getting around by public transport. Set a waypoint, open the
 app, and compare buses, trains, walking, cycling and driving, with arrival times on the game clock.
 
-![Leonida Maps](scripts/leonida_maps/splash.png)
+![A red walking route on the 3D map, going up an elevator to the roof of a tower](docs/images/elevator-route.jpg)
+
+*A walking route that takes the elevator to the top of a tower.*
+
+| Compare ways to go | Follow the trip | See the line on the map |
+|---|---|---|
+| ![Picks page comparing transit, driving, cycling and walking](docs/images/picks.jpg) | ![Transit page with every step of a trip](docs/images/transit.jpg) | ![Map with a green transit line and a red walking line](docs/images/transit-line.jpg) |
+
+Times are in game time.
 
 ## Why I made this
 
@@ -97,7 +105,6 @@ features that depend on it turn themselves off on other game versions.
 
 ## Known issues
 
-- On the way to a stop, the app sometimes shows the next vehicle although you can still catch the current one.
 - Riding times on the Mule City Line are about 50 seconds too short.
 - Walking next to a slow coach can be mistaken for being on it.
 - Around water or large empty areas, walking routes can be much longer than necessary.
