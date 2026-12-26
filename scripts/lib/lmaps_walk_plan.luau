@@ -241,7 +241,9 @@ local function dest_end(req: Request): End
     local quiet = req.quiet
     local d: Tab = { final = { x, y, if z ~= 0 then z else pz }, z_ok = false }
     local plat: Pt? = nil
-    d.name, plat = station_platform(x, y, if req.to_stop then STOP_ON_PLATFORM else STATION_RADIUS)
+    if not req.z_ok then
+        d.name, plat = station_platform(x, y, if req.to_stop then STOP_ON_PLATFORM else STATION_RADIUS)
+    end
     if plat ~= nil then
         d.pt = snap_navmesh(plat[1], plat[2], plat[3], STATION_SNAP)
         d.final = d.pt or { plat[1], plat[2], plat[3] }
@@ -272,7 +274,7 @@ local function dest_end(req: Request): End
                 else string.format("nearest walkable ground is at z %.1f, using the player's level", up[3])))
         end
     end
-    if d.pt == nil then
+    if d.pt == nil and plat == nil then
         d.pt = snap_either(x, y, pz, z)
     end
     if d.pt == nil and plat == nil and not req.to_stop and z ~= 0 and math.abs(z - pz) <= LEVEL_DZ then
