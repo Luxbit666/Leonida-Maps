@@ -311,10 +311,11 @@ local function vehicle_eta(li: number, v: Vehicle, seg: number, age: number): (n
     return math.max(0, to_seg_end(l, v) / l.speed + Transit.ride_s(li, v.seg, seg) - age), false
 end
 
+local STAND_S = 15.0
 -- Walking time gets a 10% margin when deciding whether a vehicle can be caught.
 local CATCH_MARGIN = 1.1
 function Transit.can_catch(eta: number, walk_s: number): boolean
-    return eta >= walk_s * CATCH_MARGIN
+    return eta + STAND_S >= walk_s * CATCH_MARGIN
 end
 
 -- Seconds until the first vehicle that can be caught with walk_s seconds to walk, and whether it is
@@ -638,15 +639,17 @@ local function make_option(last: Ride, score: number, walk2: number, walk_speed:
     while r ~= nil do
         local l = lines[r.line]
         head = r
+        local on = math.max(r.board_in, r.from.ready)
+        local wait_s, ride_s = on - r.from.ready, r.ride_s - (on - r.board_in)
         table.insert(legs, 1, { line = r.line, kind = l.kind, name = l.name, label = l.label, board = r.from.stop,
             alight = r.stop, bseg = r.from.seg, aseg = r.seg, walk_m = r.from.walk_m, lift_s = r.from.lift_s, bike_s = r.from.bike_s,
-            wait_s = r.board_in - r.from.ready, ride_s = r.ride_s, fare = if r.from.since ~= nil then 0 else BOARD_FARE })
+            wait_s = wait_s, ride_s = ride_s, fare = if r.from.since ~= nil then 0 else BOARD_FARE })
         table.insert(names, 1, l.name)
         table.insert(labels, 1, l.label)
         walk1 += r.from.walk_m
         lift += r.from.lift_s
-        wait += r.board_in - r.from.ready
-        ride += r.ride_s
+        wait += wait_s
+        ride += ride_s
         r = r.from.prev
     end
     local total = last.t + walk2 / walk_speed + bike2_s
@@ -662,7 +665,7 @@ local function make_option(last: Ride, score: number, walk2: number, walk_speed:
         board = legs[1].board, alight = last.stop, walk1_m = walk1, bike = bike, bike_s = legs[1].bike_s + bike2_s, lift_s = lift, walk2_m = walk2,
         bike2 = bike2, bike2_s = bike2_s, wait_s = wait, ride_s = ride,
         aboard = head.from.since ~= nil, fare = #legs * BOARD_FARE - (if head.from.since ~= nil then BOARD_FARE else 0) + rent(bike)
-            + rent(bike2), total_s = total, score = score, board_in_s = head.board_in,
+            + rent(bike2), total_s = total, score = score, board_in_s = math.max(head.board_in, head.from.ready),
         live = head.live }
 end
 
