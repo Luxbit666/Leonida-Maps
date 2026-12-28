@@ -13,6 +13,8 @@ app, and compare buses, trains, walking, cycling and driving, with arrival times
 
 Times are in game time. The game clock runs up to three times faster at night, so the same trip shows more minutes then.
 
+**Best used in Vice City**, which has the richest public transport in Leonida.
+
 ## Why I made this
 
 GTA VI has a wonderful public transport system: city buses, light rail, trains and coaches that really run across
