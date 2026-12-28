@@ -171,6 +171,11 @@ To report a problem, open an issue with your game and VISE versions, where you w
 - `scripts/lib/`: modules (`lmaps_walk*`, `lmaps_transit*`, `lmaps_drive*`, `lmaps_ui`, ...) and generated data
 - `plugin/`: source of `lmaps_gps.asi`
 
+## How it was made
+
+Most of the code was written by [Claude Code](https://claude.com/claude-code), Anthropic's AI coding tool. I came up with
+the idea, decided how the app should work, and tested it in the game.
+
 ## License
 
 [MIT](LICENSE). Exceptions and credits are in [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).
