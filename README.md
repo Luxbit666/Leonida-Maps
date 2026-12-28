@@ -128,36 +128,21 @@ the plugin with `[LGPS]`.
   game. The log should say `[LGPS] ready`.
 - **The log says `game code differs`.** The plugin does not support your version of the game.
 - **There is a route but no red line.** The line is drawn once you select Walk or a transit trip on the Picks page.
+- **The game's blue line to Tequesta station disappears.** The game often finds no road route there. This is not caused by
+  the app.
 
 To report a problem, open an issue with your game and VISE versions, where you were, what you expected, and `vise.log`.
 
 ## Known issues
 
-**Public transport**
-
-- Traffic and red lights can make a bus ride a minute or two of real time longer or shorter than estimated. At night,
-  when the game clock runs fast, that can be more than half an hour on the clock.
-- Coach rides through the city can take longer than estimated.
-- Before the last stop of the Mule City Line, Crosstown, the train passes the platform and turns round. The app may tell
-  you to get off too early: wait until the train stops.
-- The countdown stands still while a vehicle waits at a red light or in traffic.
+- Traffic and red lights can make a bus or coach ride a minute or two of real time longer than estimated. At night, that
+  can be more than half an hour on the game clock.
+- At Crosstown, the last stop of the Mule City Line, the app may tell you to get off too early. Wait until the train stops.
 - If a different line reaches your stop first, the app does not warn you until you are on it. Check the line before you
   get on.
-- If you pass under or beside the track before you get on, the green line can lose the part near your station.
-- Walking next to a slow coach can be mistaken for being on it.
 - A few bus stops in the data may not exist in the game.
-
-**Walking**
-
-- Around water or large empty areas, routes can be much longer than necessary.
-- If you take an elevator far up or down on the way to a parked scooter, the app may think that the scooter is gone.
-
-**Driving and cycling**
-
-- Before a long drive, the estimate can be too high if you start in the city and continue on a highway.
-- Short rides to a nearby station can take longer than estimated.
-- The line to a station sometimes appears about 10 seconds after you get on, or makes a loop if you are already there.
-- The game often finds no road route to Tequesta station, so its own blue line disappears. This is not caused by the app.
+- Around water or large empty areas, walking routes can be much longer than necessary.
+- Driving and cycling estimates can be off, mostly on long drives that start in the city and on short rides to a station.
 
 ### Limits
 
