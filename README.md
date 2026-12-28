@@ -143,6 +143,7 @@ To report a problem, open an issue with your game and VISE versions, where you w
 - The countdown stands still while a vehicle waits at a red light or in traffic.
 - If a different line reaches your stop first, the app does not warn you until you are on it. Check the line before you
   get on.
+- If you pass under or beside the track before you get on, the green line can lose the part near your station.
 - Walking next to a slow coach can be mistaken for being on it.
 - A few bus stops in the data may not exist in the game.
 
@@ -173,8 +174,9 @@ To report a problem, open an issue with your game and VISE versions, where you w
 
 ## How it was made
 
-Most of the code was written by [Claude Code](https://claude.com/claude-code), Anthropic's AI coding tool. I came up with
-the idea, decided how the app should work, and tested it in the game.
+I have only just started learning to make mods, and this is my first one. Most of the code was written by
+[Claude Code](https://claude.com/claude-code), Anthropic's AI coding tool. I came up with the idea, decided how the app
+should work, and tested it in the game.
 
 ## License
 
