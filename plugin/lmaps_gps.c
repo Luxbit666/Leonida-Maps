@@ -27,6 +27,7 @@
 #define TYPE_POINT_OR_ENTITY 0x97EAD593B2EF6F44ull
 #define TYPE_POINT_LIST 0x53F3CB590A0410ECull
 
+#define SLOTS 4
 #define MAX_POINTS 450 /* the game's limit for one GPS route */
 
 typedef struct {
@@ -71,19 +72,24 @@ typedef struct {
     uint8_t body[0x58];
 } settings_obj;
 
-/* The event callback only stores the request; the next tick runs it, because natives need the script thread. */
+typedef struct {
+    int pending;
+    int use_settings, npts;
+    uint32_t colour, flags, sxor, sxor2, pc, p10;
+    uint8_t pb8;
+    float x, y, z;
+    float pts[MAX_POINTS * 3];
+} request;
+
 static struct {
     const vise_host_api_v1 *host;
     vise_handle_t tick, sub;
     int has_natives;
     int logged_defaults;
 
-    int pending;
-    int slot, use_settings, npts;
-    uint32_t colour, flags, sxor, sxor2, pc, p10;
-    uint8_t pb8;
-    float x, y, z;
-    float pts[MAX_POINTS * 3];
+    /* The event callback only stores the request, one per GPS slot; the next tick runs it, because natives need
+     * the script thread. */
+    request req[SLOTS];
 } g;
 
 static char payload_buf[VISE_EVENT_MAX_PAYLOAD_BYTES + 1];
@@ -161,21 +167,27 @@ static void VISE_CALL on_event(void *user, vise_str_view_t name, vise_str_view_t
     memcpy(payload_buf, payload.data, len);
     payload_buf[len] = 0;
     const char *s = payload_buf;
-    double v;
-    g.slot = (int)json_u32(s, "slot", 3);
-    g.colour = json_u32(s, "colour", 0);
-    g.flags = json_u32(s, "flags", 0);
-    g.use_settings = (int)json_u32(s, "settings", 0);
-    g.sxor = json_u32(s, "sxor", 0);
-    g.sxor2 = json_u32(s, "sxor2", 0);
-    g.pb8 = (uint8_t)json_u32(s, "pb8", 0);
-    g.pc = json_u32(s, "pc", 0);
-    g.p10 = json_u32(s, "p10", 0);
-    g.x = json_num(s, "x", &v) ? (float)v : 0.0f;
-    g.y = json_num(s, "y", &v) ? (float)v : 0.0f;
-    g.z = json_num(s, "z", &v) ? (float)v : 0.0f;
-    g.npts = json_points(s, g.pts, MAX_POINTS);
-    g.pending = 1;
+    double v = 3;
+    json_num(s, "slot", &v);
+    /* The game does not check the slot; 4 and up read outside its table and crash. */
+    if (!(v >= 0 && v < SLOTS)) {
+        logf_info("[LGPS] start ignored: slot %.0f is not 0-%d", v, SLOTS - 1);
+        return;
+    }
+    request *r = &g.req[(int)v];
+    r->colour = json_u32(s, "colour", 0);
+    r->flags = json_u32(s, "flags", 0);
+    r->use_settings = (int)json_u32(s, "settings", 0);
+    r->sxor = json_u32(s, "sxor", 0);
+    r->sxor2 = json_u32(s, "sxor2", 0);
+    r->pb8 = (uint8_t)json_u32(s, "pb8", 0);
+    r->pc = json_u32(s, "pc", 0);
+    r->p10 = json_u32(s, "p10", 0);
+    r->x = json_num(s, "x", &v) ? (float)v : 0.0f;
+    r->y = json_num(s, "y", &v) ? (float)v : 0.0f;
+    r->z = json_num(s, "z", &v) ? (float)v : 0.0f;
+    r->npts = json_points(s, r->pts, MAX_POINTS);
+    r->pending = 1;
 }
 
 /* Scripts pass structs by reference: the argument points to a cell that holds the struct's address. */
@@ -205,7 +217,7 @@ static uint64_t get_u64(const unsigned char *base, size_t off)
     return v;
 }
 
-static void run_request(void)
+static void run_request(int slot, const request *r)
 {
     static _Alignas(16) unsigned char params[0x40];
     static settings_obj settings;
@@ -219,14 +231,14 @@ static void run_request(void)
         logf_info("[LGPS] init params failed: %d", (int)st);
         return;
     }
-    put_u32(params, 0x08, (uint32_t)g.slot);
-    if (g.colour)
-        put_u32(params, 0x1C, g.colour);
-    if (g.flags)
-        put_u32(params, 0x20, g.flags);
+    put_u32(params, 0x08, (uint32_t)slot);
+    if (r->colour)
+        put_u32(params, 0x1C, r->colour);
+    if (r->flags)
+        put_u32(params, 0x20, r->flags);
 
     uint32_t s8 = 0, s3c = 0;
-    if (g.use_settings) {
+    if (r->use_settings) {
         memset(&settings, 0, sizeof settings);
         settings.header = &T_SETTINGS;
         st = call_with_struct(H_INIT_SETTINGS, &settings);
@@ -237,15 +249,14 @@ static void run_request(void)
         unsigned char *b = (unsigned char *)&settings;
         if (!g.logged_defaults) {
             g.logged_defaults = 1;
-
             logf_info("[LGPS] settings defaults: +08=%08X +3C=%08X m10=%016llX m18=%08X m20=%016llX m28=%08X "
                       "m30=%016llX m38=%08X",
                       get_u32(b, 0x08), get_u32(b, 0x3C), (unsigned long long)get_u64(b, 0x10), get_u32(b, 0x18),
                       (unsigned long long)get_u64(b, 0x20), get_u32(b, 0x28), (unsigned long long)get_u64(b, 0x30),
                       get_u32(b, 0x38));
         }
-        put_u32(b, 0x08, get_u32(b, 0x08) ^ g.sxor);
-        put_u32(b, 0x3C, get_u32(b, 0x3C) ^ g.sxor2);
+        put_u32(b, 0x08, get_u32(b, 0x08) ^ r->sxor);
+        put_u32(b, 0x3C, get_u32(b, 0x3C) ^ r->sxor2);
         s8 = get_u32(b, 0x08);
         s3c = get_u32(b, 0x3C);
         put_ptr(params, 0x28, &settings);
@@ -253,35 +264,35 @@ static void run_request(void)
         put_ptr(params, 0x28, NULL);
     }
 
-    if (g.npts > 0) {
+    if (r->npts > 0) {
         memset(&parr, 0, sizeof parr);
-        parr.count = (uint32_t)g.npts;
+        parr.count = (uint32_t)r->npts;
         parr.stride = 16;
-        for (int i = 0; i < g.npts; i++) {
-            parr.pts[i][0] = g.pts[i * 3];
-            parr.pts[i][1] = g.pts[i * 3 + 1];
-            parr.pts[i][2] = g.pts[i * 3 + 2];
+        for (int i = 0; i < r->npts; i++) {
+            parr.pts[i][0] = r->pts[i * 3];
+            parr.pts[i][1] = r->pts[i * 3 + 1];
+            parr.pts[i][2] = r->pts[i * 3 + 2];
             parr.pts[i][3] = 0.0f;
         }
         memset(&plist, 0, sizeof plist);
         plist.header = &T_POINT_LIST;
-        plist.b8 = g.pb8;
-        plist.c = g.pc;
-        plist.d10 = g.p10;
+        plist.b8 = r->pb8;
+        plist.c = r->pc;
+        plist.d10 = r->p10;
         plist.arr_obj = (point_array *)(void *)&parr.unread0;
         put_ptr(params, 0x30, &plist);
     } else {
         memset(&target, 0, sizeof target);
         target.header = &T_POINT_OR_ENTITY;
-        target.x = g.x;
-        target.y = g.y;
-        target.z = g.z;
+        target.x = r->x;
+        target.y = r->y;
+        target.z = r->z;
         put_ptr(params, 0x30, &target.header);
     }
 
     st = call_with_struct(H_START, params);
     logf_info("[LGPS] start slot=%d flags=%u settings=%d s08=%08X s3C=%08X points=%d (pb8=%u pc=%u p10=%u) -> %d",
-              g.slot, g.flags, g.use_settings, s8, s3c, g.npts, g.pb8, g.pc, g.p10, (int)st);
+              slot, r->flags, r->use_settings, s8, s3c, r->npts, r->pb8, r->pc, r->p10, (int)st);
 }
 
 static void VISE_CALL on_tick(void *user, double dt)
@@ -289,10 +300,12 @@ static void VISE_CALL on_tick(void *user, double dt)
     (void)user;
     transit_tick(dt);
     vehicle_tick(dt);
-    if (!g.pending)
-        return;
-    g.pending = 0;
-    run_request();
+    for (int i = 0; i < SLOTS; i++) {
+        if (g.req[i].pending) {
+            g.req[i].pending = 0;
+            run_request(i, &g.req[i]);
+        }
+    }
 }
 
 VISE_PLUGIN_ENTRY(const vise_host_api_v1 *host, vise_plugin_info_v1 *info)
@@ -321,8 +334,11 @@ VISE_PLUGIN_ENTRY(const vise_host_api_v1 *host, vise_plugin_info_v1 *info)
 
     vise_str_view_t ev = {"lmaps.gps.start", 15};
     vise_status_t st = host->subscribe_event(host->ctx, ev, on_event, NULL, &g.sub);
-    if (st == VISE_OK)
+    if (st == VISE_OK) {
         st = host->register_tick(host->ctx, on_tick, NULL, &g.tick);
+        if (st != VISE_OK && host->unsubscribe_event)
+            host->unsubscribe_event(host->ctx, g.sub);
+    }
     if (st != VISE_OK) {
         g.host = NULL;
         return st;
@@ -332,7 +348,7 @@ VISE_PLUGIN_ENTRY(const vise_host_api_v1 *host, vise_plugin_info_v1 *info)
     int vehicles = vehicle_init(host);
     logf_info("[LGPS] ready: listening for lmaps.gps.start%s%s%s", transit ? ", lmaps.transit.request" : "",
               wide ? ", lmaps.nav.wide" : "", vehicles ? ", lmaps.vehicles.request" : "");
-    static const char NAME[] = "Leonida Maps GPS", VER[] = "0.4.0", AUTHOR[] = "Luxbit666";
+    static const char NAME[] = "Leonida Maps GPS", VER[] = "0.5.0", AUTHOR[] = "Luxbit666";
     *info = (vise_plugin_info_v1){sizeof(*info), VISE_ABI_MAJOR, VISE_ABI_MINOR,
                                   {NAME, sizeof NAME - 1}, {VER, sizeof VER - 1}, {AUTHOR, sizeof AUTHOR - 1}};
     return VISE_OK;

@@ -57,6 +57,7 @@ local GAP_WALK = 140.0
 local GAP_ROAD = 40.0
 local GAP_DETOUR = 2.5
 local GAP_SEGS = 4
+local GAP_MAX = 12
 local NAV_MAX_SEGMENTS = 12
 local SMOOTH_SPAN = 30.0
 local SMOOTH_MIN = 1.5
@@ -131,7 +132,7 @@ local function elev_module(): any
     return Elev
 end
 
-local function pave_ready(): boolean
+local function pave_load(what: string): boolean
     if Pave == nil then
         Pave = load_module("pavement", function()
             return require("lmaps_pavement")
@@ -140,12 +141,16 @@ local function pave_ready(): boolean
     if not Pave then
         return false
     end
-    local ok, ready = pcall(Pave.load)
+    local ok, ready = pcall(Pave[what])
     if not ok then
         Pave = false
         log("pavement data not loaded: " .. tostring(ready))
     end
     return ok and ready == true
+end
+
+local function pave_ready(): boolean
+    return pave_load("load")
 end
 
 local function station_platform(x: number, y: number, radius: number): (string?, Pt?)
@@ -583,7 +588,13 @@ function advance()
             for _, p in L.pts do
                 push_point(wc.pts, p, 0.5)
             end
-            wc.pts = Geo.thin_points(wc.pts, wc.walk_n, MAX_ROUTE_POINTS)
+            local same: number
+            wc.pts, wc.walk_n, same = Geo.thin_points(wc.pts, wc.walk_n, MAX_ROUTE_POINTS)
+            for i = #wc.joints, 1, -1 do
+                if wc.joints[i] > same then
+                    table.remove(wc.joints, i)
+                end
+            end
         elseif L.kind == "pave" then
             local keep = #wc.pts
             append_points(wc.pts, L.pts, #L.pts)
@@ -822,6 +833,7 @@ local function pave_begin(c: Tab, far: boolean): boolean
     local first = #wc.pts == 1
     if wc.pave_c ~= c then
         wc.no_pave, wc.avoid = false, {}
+        wc.gap_n = 0
         wc.gap_skip = {}
         wc.hand_keep = wc.pave_hand
     end
@@ -918,16 +930,18 @@ local function gap_next(gaps: { Tab }): (boolean, Pt?)
     for _, g in gaps do
         if g.state == nil or g.state == "guess" then
             local near = g.d <= GAP_WALK
-            if not wc.gap_skip[g.c] then
+            if not wc.gap_skip[g.c] and wc.gap_n < GAP_MAX then
                 if near and navmesh_loaded(p, g.a) and navmesh_loaded(p, g.b) then
+                    wc.gap_n += 1
                     gap_walk(g)
                     return true, nil
                 elseif g.state == nil and g.d >= GAP_ROAD then
+                    wc.gap_n += 1
                     gap_road(g, false)
                     return true, nil
                 end
             end
-            if near and later == nil then
+            if (near or wc.gap_n >= GAP_MAX) and later == nil then
                 later = g.a
             end
         end
@@ -1333,13 +1347,23 @@ function Plan.cancel()
     w, job = nil, nil
 end
 
+local function plan_begin(j: Tab)
+    j.reading = false
+    j.cands = candidates(j.req, j.S, j.D)
+    start_next()
+end
+
 function Plan.start(req: Request): Dest
     Plan.cancel()
     Path.requests = 0
     local D = dest_end(req)
     local S = start_end(req)
-    job = { req = req, from = req.from, S = S, D = D, cands = candidates(req, S, D), ci = 0 }
-    start_next()
+    local j: Tab = { req = req, from = req.from, S = S, D = D, ci = 0 }
+    job = j
+    j.reading = not (dist2(req.from, D.final) <= NAV_LEG and near_level(feet(req.from), D.final))
+    if not j.reading then
+        plan_begin(j)
+    end
     return { name = D.name }
 end
 
@@ -1352,7 +1376,11 @@ function Plan.tick(): Tab?
     if j == nil then
         return nil
     end
-    if j.result == nil and w ~= nil then
+    if j.reading then
+        if pave_load("load_step") or Pave == false then
+            plan_begin(j)
+        end
+    elseif j.result == nil and w ~= nil then
         step()
     end
     local r = j.result

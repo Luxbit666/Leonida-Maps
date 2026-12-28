@@ -66,17 +66,24 @@ function Geo.trim_tail(pts: { Pt }, keep: number, cut: number)
     end
 end
 
-function Geo.thin_points(pts: { Pt }, keep: number, most: number): { Pt }
+function Geo.thin_points(pts: { Pt }, keep: number, most: number): ({ Pt }, number, number)
     if #pts <= most then
-        return pts
+        return pts, keep, #pts
+    end
+    local mark, at = keep, keep
+    if keep > most - 2 then
+        keep, at = most // 2, 0
     end
     local out = table.move(pts, 1, keep, 1, {})
     local step = math.ceil((#pts - keep) / (most - keep - 1))
     for i = keep + step, #pts - 1, step do
         table.insert(out, pts[i])
+        if at == 0 and i >= mark then
+            at = #out
+        end
     end
     table.insert(out, pts[#pts])
-    return out
+    return out, if at == 0 then #out else at, keep
 end
 
 -- The point `span` metres along the line from point i, in direction dir (-1 or 1), not past `stop`.

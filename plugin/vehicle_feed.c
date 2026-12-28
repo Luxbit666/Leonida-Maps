@@ -18,8 +18,8 @@
 #include <stdlib.h>
 #include <string.h>
 #include <windows.h>
-#include <tlhelp32.h>
 
+#include "game_module.h"
 #include "vehicle_feed.h"
 
 #define RVA_LOOKUP 0x03ED1F1u /* code that looks up a vehicle by its handle */
@@ -74,29 +74,16 @@ static int rd(uintptr_t addr, void *dst, size_t n)
     return ReadProcessMemory(GetCurrentProcess(), (LPCVOID)addr, dst, n, &got) && got == n;
 }
 
-/* The game image has a different name and address each time, so every module is checked. */
-static uintptr_t find_cell(void)
+static uintptr_t find_cell(uintptr_t base, uintptr_t size)
 {
-    HANDLE snap = CreateToolhelp32Snapshot(TH32CS_SNAPMODULE, GetCurrentProcessId());
-    if (snap == INVALID_HANDLE_VALUE)
+    unsigned char code[7 + sizeof SIG_TAIL];
+    if (size <= RVA_LOOKUP + sizeof code || !rd(base + RVA_LOOKUP, code, sizeof code) ||
+        memcmp(code, SIG_HEAD, sizeof SIG_HEAD) != 0 || memcmp(code + 7, SIG_TAIL, sizeof SIG_TAIL) != 0)
         return 0;
-    MODULEENTRY32W me;
-    me.dwSize = sizeof me;
-    uintptr_t cell = 0;
-    for (BOOL ok = Module32FirstW(snap, &me); ok && !cell; ok = Module32NextW(snap, &me)) {
-        uintptr_t base = (uintptr_t)me.modBaseAddr;
-        unsigned char code[7 + sizeof SIG_TAIL];
-        if (me.modBaseSize <= RVA_LOOKUP + sizeof code || !rd(base + RVA_LOOKUP, code, sizeof code) ||
-            memcmp(code, SIG_HEAD, sizeof SIG_HEAD) != 0 || memcmp(code + 7, SIG_TAIL, sizeof SIG_TAIL) != 0)
-            continue;
-        int32_t disp;
-        memcpy(&disp, code + 3, 4);
-        uintptr_t c = base + RVA_LOOKUP + 7 + (intptr_t)disp;
-        if (c > base && c + 8 <= base + me.modBaseSize)
-            cell = c;
-    }
-    CloseHandle(snap);
-    return cell;
+    int32_t disp;
+    memcpy(&disp, code + 3, 4);
+    uintptr_t c = base + RVA_LOOKUP + 7 + (intptr_t)disp;
+    return c > base && c + 8 <= base + size ? c : 0;
 }
 
 static void VISE_CALL on_request(void *user, vise_str_view_t name, vise_str_view_t payload)
@@ -211,7 +198,12 @@ void vehicle_tick(double dt)
     v.pending = 0;
     v.last_reply = v.clock;
     if (!v.cell && !v.disabled) {
-        v.cell = find_cell();
+        int retry;
+        v.cell = game_find(find_cell, &retry);
+        if (!v.cell && retry) {
+            reply_error("module list not readable");
+            return;
+        }
         v.disabled = !v.cell;
         vlog(v.cell ? "[LGPS] vehicle feed ready" : "[LGPS] vehicle feed off: game code differs (version not supported)");
     }

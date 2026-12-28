@@ -710,13 +710,16 @@ function STEPS.limits(p: Plan)
     end
 end
 
+local ride_turn = false
 function Drive.frame()
-    if plan_busy() then
+    local r = ride
+    local rp = if r ~= nil then r.plan else nil
+    ride_turn = rp ~= nil and (not ride_turn or not plan_busy())
+    if ride_turn then
+        ride_frame(r :: Ride, rp :: Plan)
+    elseif plan_busy() then
         local p = plan :: Plan
         STEPS[p.phase](p)
-    end
-    if ride ~= nil and ride.plan ~= nil then
-        ride_frame(ride, ride.plan)
     end
 end
 

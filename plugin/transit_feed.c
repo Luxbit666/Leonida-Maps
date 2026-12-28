@@ -17,8 +17,8 @@
 #include <stdlib.h>
 #include <string.h>
 #include <windows.h>
-#include <tlhelp32.h>
 
+#include "game_module.h"
 #include "transit_feed.h"
 
 #define RVA_LOOKUP 0x07B7000u /* function that looks up a line's vehicles */
@@ -68,31 +68,17 @@ static int rd(uintptr_t addr, void *dst, size_t n)
     return ReadProcessMemory(GetCurrentProcess(), (LPCVOID)addr, dst, n, &got) && got == n;
 }
 
-/* The game image has a different name and address each time, so every module is checked. */
-static uintptr_t find_g_cell(void)
+static uintptr_t find_g_cell(uintptr_t base, uintptr_t size)
 {
-    HANDLE snap = CreateToolhelp32Snapshot(TH32CS_SNAPMODULE, GetCurrentProcessId());
-    if (snap == INVALID_HANDLE_VALUE)
+    uintptr_t f = base + RVA_LOOKUP;
+    unsigned char code[19];
+    if (size <= RVA_LOOKUP + 32 || !rd(f, code, sizeof code) || memcmp(code, SIG_HEAD, sizeof SIG_HEAD) != 0 ||
+        memcmp(code + 12, SIG_TAIL, sizeof SIG_TAIL) != 0)
         return 0;
-    MODULEENTRY32W me;
-    me.dwSize = sizeof me;
-    uintptr_t cell = 0;
-    for (BOOL ok = Module32FirstW(snap, &me); ok && !cell; ok = Module32NextW(snap, &me)) {
-        if (me.modBaseSize <= RVA_LOOKUP + 32)
-            continue;
-        uintptr_t f = (uintptr_t)me.modBaseAddr + RVA_LOOKUP;
-        unsigned char code[19];
-        if (!rd(f, code, sizeof code) || memcmp(code, SIG_HEAD, sizeof SIG_HEAD) != 0 ||
-            memcmp(code + 12, SIG_TAIL, sizeof SIG_TAIL) != 0)
-            continue;
-        int32_t disp;
-        memcpy(&disp, code + 8, 4);
-        uintptr_t c = f + 12 + (intptr_t)disp;
-        if (c > (uintptr_t)me.modBaseAddr && c < (uintptr_t)me.modBaseAddr + me.modBaseSize)
-            cell = c;
-    }
-    CloseHandle(snap);
-    return cell;
+    int32_t disp;
+    memcpy(&disp, code + 8, 4);
+    uintptr_t c = f + 12 + (intptr_t)disp;
+    return c > base && c < base + size ? c : 0;
 }
 
 static void VISE_CALL on_request(void *user, vise_str_view_t name, vise_str_view_t payload)
@@ -239,7 +225,12 @@ void transit_tick(double dt)
         return;
     }
     if (!t.g_cell) {
-        t.g_cell = find_g_cell();
+        int retry;
+        t.g_cell = game_find(find_g_cell, &retry);
+        if (!t.g_cell && retry) {
+            reply_error("module list not readable");
+            return;
+        }
         if (!t.g_cell) {
             t.disabled = 1;
             tlog("[LGPS] transit feed off: game code differs (version not supported)");

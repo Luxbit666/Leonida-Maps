@@ -32,7 +32,6 @@ local CAR_TO_STOP = true
 local CAR_NEAR = 250.0
 
 local clock = 0.0
-local last_reason = ""
 
 local next_waypoint_poll = 0.0
 
@@ -53,10 +52,18 @@ local function log(msg: string)
     vise.log("[LMAPS] " .. msg)
 end
 
+local REASONS_MAX = 64
+local reasons: { [string]: boolean } = {}
+local reasons_n = 0
 local function log_once(reason: string)
-    if reason ~= last_reason then
-        last_reason = reason
-        log(reason)
+    if reasons[reason] or reasons_n >= REASONS_MAX then
+        return
+    end
+    reasons[reason] = true
+    reasons_n += 1
+    log(reason)
+    if reasons_n == REASONS_MAX then
+        log("too many different errors, new ones are not logged until the script is reloaded")
     end
 end
 
@@ -77,6 +84,17 @@ local call_native = Calc.gate(N.call, log)
 Ui.init({ call = call_native, handle_valid = N.handle_valid, input = vise.input,
     app_name = App.LABEL, app_icon = App.icon, ui_ready = vise.gameui.available,
     log = log, log_once = log_once, now = script_now, calc = Calc })
+do
+    local old = vise.hot.take()
+    if type(old) == "table" and type(old.canvas) == "number" then
+        Ui.canvas_adopt(old.canvas)
+        log("canvas taken over from the previous version: " .. old.canvas)
+    end
+end
+-- After a hot reload the new version frees the canvas: the engine may still have queued draws that use it.
+vise.hot.keep(function()
+    return { canvas = Ui.canvas_id() }
+end)
 Line.init({ emit = vise.events.emit })
 Dest.init({ call = call_native, log = log, now = script_now, dist2 = Calc.dist2, moved = Calc.TARGET_MOVED })
 App.init({ gameui = vise.gameui, ui = Ui, log = log, log_once = log_once, now = script_now })
@@ -89,21 +107,28 @@ Drive.init({ call = call_native, handle_valid = N.handle_valid, log = log, now =
         return Trip.current() == nil
     end })
 local DRIVE_KEY = "drive_speeds"
+local DRIVE_KEY_OLD = "drive_speeds_old"
 local DRIVE_SAVE_EVERY = 30.0
 local next_drive_save = DRIVE_SAVE_EVERY
 do
     local ok, saved = pcall(vise.storage.get, DRIVE_KEY)
     local used = ok and Calc.drive_load(saved)
-    log("drive speeds " .. (if used then "loaded from storage" elseif saved == nil then "not stored yet, defaults"
-        else "stored in an old format, defaults"))
+    log("drive speeds " .. (if used then "loaded from storage" elseif not ok then "not readable, defaults: " .. tostring(saved)
+        elseif saved == nil then "not stored yet, defaults" else "stored in an old format, defaults"))
+    if ok and saved ~= nil and not used then
+        local kept, done = pcall(vise.storage.set, DRIVE_KEY_OLD, saved)
+        log("old drive speeds " .. (if kept and done == true then "kept as " .. DRIVE_KEY_OLD else "not kept: " .. tostring(done)))
+    end
 end
 
 local function drive_save()
     local st = Calc.drive_state()
     if st ~= nil then
         local ok, e = pcall(vise.storage.set, DRIVE_KEY, st)
-        if not ok or e ~= true then
-            log("drive speeds not saved: " .. tostring(e))
+        if ok and e == true then
+            Calc.drive_saved()
+        else
+            log_once("drive speeds not saved, trying again later: " .. tostring(e))
         end
     end
 end
@@ -408,24 +433,14 @@ local function tick_open()
     end
 end
 
-vise.on_tick(function(dt: number)
-    clock += dt
-    Ui.canvas_release_due()
-    Ui.guard_home_back()
-    if clock >= next_waypoint_poll then
-        next_waypoint_poll = clock + WAYPOINT_POLL
-        guarded("nav", nav_update)
-        guarded("hint", hint_tick)
-        guarded("drive", drive_tick)
-        guarded("progress", report_progress)
-    end
-    heavy_frame()
+local function transit_frame()
     local show = App.is_open() and Ui.shows_transit(view)
     local to = if Dest.active() then Dest.xyz() else player_xyz
-    guarded("transit", Trip.tick, player_xyz[1], player_xyz[2], to[1], to[2], show, if show then bike_for_station() else nil,
+    Trip.tick(player_xyz[1], player_xyz[2], to[1], to[2], show, if show then bike_for_station() else nil,
         Drive.info().driving, if show then car_for_station() else nil)
-    Dest.frame()
+end
 
+local function poll_app()
     if App.poll() == "opened" then
         Dest.cancel_pick()
         nav_wanted = true
@@ -433,20 +448,35 @@ vise.on_tick(function(dt: number)
         log(string.format("opened by tile (game clock: %.0f ms per game minute, measured over %.0f s)",
             Calc.ms_per_game_minute(), Calc.rate_span()))
     end
+end
 
+vise.on_tick(function(dt: number)
+    clock += dt
+    guarded("canvas", Ui.canvas_release_due)
+    guarded("back key", Ui.guard_home_back)
+    if clock >= next_waypoint_poll then
+        next_waypoint_poll = clock + WAYPOINT_POLL
+        guarded("nav", nav_update)
+        guarded("hint", hint_tick)
+        guarded("drive", drive_tick)
+        guarded("progress", report_progress)
+    end
+    guarded("heavy work", heavy_frame)
+    guarded("transit", transit_frame)
+    guarded("map key", Dest.frame)
+    guarded("home screen", poll_app)
     if App.is_open() and not guarded("app", tick_open) then
-        App.close("error")
+        guarded("closing the app", App.close, "error")
     end
 end)
 
--- The canvas is not freed here: the engine may still have queued draws that use it.
-vise.on_unload(function()
+vise.on_unload(function(reason: string)
     local was_open = App.is_open()
-    App.close("unload")
-    Walk.stop("unload")
-    Trip.stop("unload")
-    Drive.stop("unload")
-    pcall(drive_save)
-    Ui.canvas_unload(was_open)
-    App.remove()
+    guarded("closing the app", App.close, "unload")
+    guarded("walk", Walk.stop, "unload")
+    guarded("trip", Trip.stop, "unload")
+    guarded("drive", Drive.stop, "unload")
+    guarded("saving", drive_save)
+    guarded("canvas", Ui.canvas_unload, was_open, reason == "reload")
+    guarded("icon", App.remove)
 end)

@@ -12,8 +12,8 @@
 #include <stdlib.h>
 #include <string.h>
 #include <windows.h>
-#include <tlhelp32.h>
 
+#include "game_module.h"
 #include "nav_wide.h"
 
 #define RVA_LIMIT 0x07EB151u /* code that computes the limit */
@@ -39,7 +39,7 @@ static struct {
     vise_handle_t sub;
     uintptr_t slots;
     int disabled;
-    int logged_ok, logged_miss;
+    int logged_ok, logged_miss, logged_retry;
 } n;
 
 static void nlog(const char *fmt, ...)
@@ -69,32 +69,15 @@ static int code_is(uintptr_t addr, const unsigned char *sig, size_t len)
     return len <= sizeof code && rd(addr, code, len) && memcmp(code, sig, len) == 0;
 }
 
-/* The game image has a different name and address each time, so every module is checked. */
-static uintptr_t find_slots(void)
+static uintptr_t find_slots(uintptr_t base, uintptr_t size)
 {
-    HANDLE snap = CreateToolhelp32Snapshot(TH32CS_SNAPMODULE, GetCurrentProcessId());
-    if (snap == INVALID_HANDLE_VALUE)
+    int32_t disp;
+    if (size <= RVA_SLOTS + 32 || !code_is(base + RVA_LIMIT, SIG_LIMIT, sizeof SIG_LIMIT) ||
+        !code_is(base + RVA_COPY, SIG_COPY, sizeof SIG_COPY) || !code_is(base + RVA_SLOTS, SIG_LEA, sizeof SIG_LEA) ||
+        !rd(base + RVA_SLOTS + 3, &disp, sizeof disp))
         return 0;
-    MODULEENTRY32W me;
-    me.dwSize = sizeof me;
-    uintptr_t slots = 0;
-    for (BOOL ok = Module32FirstW(snap, &me); ok && !slots; ok = Module32NextW(snap, &me)) {
-        uintptr_t base = (uintptr_t)me.modBaseAddr;
-        if (me.modBaseSize <= RVA_SLOTS + 32)
-            continue;
-        if (!code_is(base + RVA_LIMIT, SIG_LIMIT, sizeof SIG_LIMIT) ||
-            !code_is(base + RVA_COPY, SIG_COPY, sizeof SIG_COPY) ||
-            !code_is(base + RVA_SLOTS, SIG_LEA, sizeof SIG_LEA))
-            continue;
-        int32_t disp;
-        if (!rd(base + RVA_SLOTS + 3, &disp, sizeof disp))
-            continue;
-        uintptr_t s = base + RVA_SLOTS + 7 + (intptr_t)disp;
-        if (s > base && s + SLOT_COUNT * SLOT_SIZE < base + me.modBaseSize)
-            slots = s;
-    }
-    CloseHandle(snap);
-    return slots;
+    uintptr_t s = base + RVA_SLOTS + 7 + (intptr_t)disp;
+    return s > base && s + SLOT_COUNT * SLOT_SIZE < base + size ? s : 0;
 }
 
 static void VISE_CALL on_wide(void *user, vise_str_view_t name, vise_str_view_t payload)
@@ -114,7 +97,15 @@ static void VISE_CALL on_wide(void *user, vise_str_view_t name, vise_str_view_t 
     if (id <= 0)
         return;
     if (!n.slots) {
-        n.slots = find_slots();
+        int retry;
+        n.slots = game_find(find_slots, &retry);
+        if (!n.slots && retry) {
+            if (!n.logged_retry) {
+                n.logged_retry = 1;
+                nlog("[LGPS] nav wide: module list not readable, trying again with the next request");
+            }
+            return;
+        }
         if (!n.slots) {
             n.disabled = 1;
             nlog("[LGPS] nav wide: game version not supported, paths stay at 16 waypoints");

@@ -59,7 +59,9 @@ end
 local EMPTY = buffer.create(0)
 local nodes, adj, chains, shape, grid, list = EMPTY, EMPTY, EMPTY, EMPTY, EMPTY, EMPTY
 local cells_n = 0
-local loaded: boolean? = nil
+local loaded = false
+local text: { [string]: { string } } = {}
+local parts, part = 1, 0
 local steps = 0
 type Known = { state: string, pts: { Pt }?, cost: number }
 local known: { [number]: Known } = {}
@@ -104,24 +106,26 @@ local function chain_cost(c: number): number
     return if k ~= nil then k.cost else r3(chains, c * 18 + 10) / 10
 end
 
-function Pave.load(): boolean
-    if loaded ~= nil then
-        return loaded
+function Pave.load_step(): boolean
+    if loaded then
+        return true
     end
-    loaded = false
-    local text: { [string]: { string } } = {}
-    local function add(m: any): number
+    if part < parts then
+        local m: any
+        if part == 0 then
+            m = require("lmaps_pavement_data_1")
+            parts = m.parts
+        else
+            m = (require :: any)("lmaps_pavement_data_" .. part + 1)
+        end
         for _, e in m do
             if type(e) == "table" then
                 text[e[1]] = text[e[1]] or {}
                 table.insert(text[e[1]], e[2])
             end
         end
-        return m.parts
-    end
-    local parts = add(require("lmaps_pavement_data_1") :: any)
-    for i = 2, parts do
-        add((require :: any)("lmaps_pavement_data_" .. i))
+        part += 1
+        return false
     end
     local function join(name: string): buffer
         return buffer.fromstring(table.concat(text[name]))
@@ -129,7 +133,13 @@ function Pave.load(): boolean
     nodes, adj, chains = join("nodes"), join("adj"), join("chains")
     shape, grid, list = join("shape"), join("grid"), join("list")
     cells_n = buffer.len(grid) // 5 - 1
-    loaded = true
+    loaded, text = true, {}
+    return true
+end
+
+function Pave.load(): boolean
+    while not Pave.load_step() do
+    end
     return true
 end
 

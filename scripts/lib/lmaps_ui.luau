@@ -16,6 +16,7 @@ local Ui = {}
 local RT_W, RT_H = 512, 1024
 local FORMAT_RGBA8 = 28
 local WARMUP_DRAWS = 3 -- frames drawn before the canvas is swapped in
+local ALLOC_RETRY = 1.0
 local RELEASE_DELAY = 0.5 -- seconds; the engine may still be using the canvas
 local DEFAULT_RENDER_ID = 0
 
@@ -120,6 +121,8 @@ local rt_entity: any = nil
 local rt_original: number? = nil
 local rt_draws = 0
 local rt_release_at: number? = nil
+local rt_adopted = false
+local rt_next_try = 0.0
 local home_back_until: number? = nil
 
 local splash: any = nil
@@ -193,13 +196,25 @@ local function free_canvas()
 end
 
 function Ui.canvas_release_due()
+    if rt_adopted then
+        rt_adopted = false
+        rt_release_at = now() + RELEASE_DELAY
+    end
     if rt_id ~= nil and rt_release_at ~= nil and now() >= rt_release_at then
         free_canvas()
     end
 end
 
-function Ui.canvas_unload(was_open: boolean)
-    if not was_open and rt_id ~= nil and rt_release_at ~= nil then
+function Ui.canvas_id(): number?
+    return rt_id
+end
+
+function Ui.canvas_adopt(id: number?)
+    rt_id, rt_adopted = id, id ~= nil
+end
+
+function Ui.canvas_unload(was_open: boolean, handed_over: boolean)
+    if not was_open and not handed_over and rt_id ~= nil and rt_release_at ~= nil then
         free_canvas()
     end
 end
@@ -532,6 +547,7 @@ local opened_at = -math.huge
 
 function Ui.opened()
     opened_at = now()
+    rt_next_try = 0.0
     splash_until, splash_seen = opened_at + SPLASH_MAX, false
 end
 
@@ -1294,12 +1310,16 @@ function Ui.canvas_tick(v: View): boolean
     end
 
     if rt_id == nil then
+        if now() < rt_next_try then
+            return true
+        end
+        rt_next_try = now() + ALLOC_RETRY
         local id = call("GRAPHICS::_ALLOCATE_RENDER_TARGET", "i32,i32,i32,b->i32", RT_W, RT_H, FORMAT_RGBA8, false)
         if type(id) ~= "number" or id <= 0 then
             log_once("render target allocation failed")
             return true
         end
-        rt_id = id
+        rt_id, rt_next_try = id, 0.0
         log("render target allocated: " .. tostring(id))
     end
     rt_release_at = nil

@@ -537,8 +537,11 @@ function Calc.drive_state(): DriveState?
     if not drive_changed then
         return nil
     end
-    drive_changed = false
     return drive
+end
+
+function Calc.drive_saved()
+    drive_changed = false
 end
 
 function Calc.drive_load(saved: any): boolean
