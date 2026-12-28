@@ -11,7 +11,7 @@ app, and compare buses, trains, walking, cycling and driving, with arrival times
 |---|---|---|
 | ![Picks page comparing transit, driving, cycling and walking](docs/images/picks.jpg) | ![Transit page with every step of a trip](docs/images/transit.jpg) | ![Map with a green transit line and a red walking line](docs/images/transit-line.jpg) |
 
-Times are in game time: one game minute is about 6 real seconds.
+Times are in game time. The game clock runs up to three times faster at night, so the same trip shows more minutes then.
 
 ## Why I made this
 
@@ -135,7 +135,11 @@ To report a problem, open an issue with your game and VISE versions, where you w
 
 **Public transport**
 
-- Riding times on the Mule City Line are about 50 real seconds too short.
+- Traffic and red lights can make a bus ride a minute or two of real time longer or shorter than estimated. At night,
+  when the game clock runs fast, that can be more than half an hour on the clock.
+- Coach rides through the city can take longer than estimated.
+- Before the last stop of the Mule City Line, Crosstown, the train passes the platform and turns round. The app may tell
+  you to get off too early: wait until the train stops.
 - The countdown stands still while a vehicle waits at a red light or in traffic.
 - If a different line reaches your stop first, the app does not warn you until you are on it. Check the line before you
   get on.
