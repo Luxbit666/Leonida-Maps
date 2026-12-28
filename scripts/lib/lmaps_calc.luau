@@ -7,12 +7,25 @@
 local Calc = {}
 
 -- m/s, used until the player's own pace has been learned.
-local WALK_DEFAULT = 3.0
+local WALK_DEFAULT = 3.7
 
-local MS_PER_GAME_MINUTE = 6000
--- The speed of the game clock drifts, so it is measured. Only arrival times use it.
+-- Real milliseconds per game minute for each hour of the day, from midnight. The clock runs faster at night.
+-- Measured in the game.
+local CLOCK_MS = {
+    2002, 2078, 2604, 3323, 5012, 7110, 7602, 7017, 6719, 6050, 5894, 5347,
+    5029, 5082, 5503, 5887, 6322, 6918, 7156, 7156, 6770, 4060, 2608, 2027,
+}
+local SLOT = 10
+local SLOT_MS: { number } = {}
+for i = 0, 1440 / SLOT - 1 do
+    local h = ((i + 0.5) * SLOT - 30) / 60
+    local a = math.floor(h)
+    local x, y = CLOCK_MS[a % 24 + 1], CLOCK_MS[(a + 1) % 24 + 1]
+    SLOT_MS[i + 1] = x + (y - x) * (h - a)
+end
+-- The speed of the game clock is measured too, to see how far it is from the table right now.
 local RATE_SAMPLE = 5.0
-local RATE_WINDOW = 90.0
+local RATE_WINDOW = 30.0
 local RATE_MIN_SPAN = 30.0
 local RATE_JUMP = 60
 
@@ -23,7 +36,8 @@ Calc.SHARE_NAMES = { bike = "Lombike", scooter = "scooter", personal = "bike", c
 
 local host_log: (string) -> () = function(_) end
 local now_min = 0
-local ms_per_min = MS_PER_GAME_MINUTE
+local ms_per_min = 6000.0
+local clock_k = 1.0
 local rate_samples: { { number } } = {}
 local rate_game_total = 0
 local rate_last_g: number? = nil
@@ -36,21 +50,67 @@ function Calc.init(host: { [string]: any })
     end
 end
 
--- Wraps a native call: after one error that native is never called again.
-function Calc.guard(call: (...any) -> ...any, log: (string) -> (), tag: string): (string, string, ...any) -> (boolean, ...any)
+-- Wraps vise.native.call: after one error that native is never called again, calling it raises an error.
+-- The main script wraps it once, so all modules share one list of failed natives.
+function Calc.gate(call: (...any) -> ...any, log: (string) -> (), tag: string?): (string, string, ...any) -> ...any
     local dead: { [string]: boolean } = {}
-    return function(name: string, sig: string, ...: any): (boolean, ...any)
-        if dead[name] then
-            return false
+    local prefix = if tag ~= nil then tag .. ": " else ""
+    local function finish(name: string, ok: boolean, ...: any): ...any
+        if ok then
+            return ...
         end
-        local r = table.pack(pcall(call, name, sig, ...))
-        if not r[1] then
-            dead[name] = true
-            log(tag .. ": native failed, never called again: " .. name .. " " .. string.sub(tostring(r[2]), 1, 120))
-            return false
-        end
-        return true, table.unpack(r, 2, r.n)
+        dead[name] = true
+        local why = string.sub(tostring((...)), 1, 120)
+        log(prefix .. "native failed, never called again: " .. name .. " " .. why)
+        error(why, 0)
     end
+    return function(name: string, sig: string, ...: any): ...any
+        if dead[name] then
+            error("native stopped after an earlier error: " .. name, 0)
+        end
+        return finish(name, pcall(call, name, sig, ...))
+    end
+end
+
+local function no_error(ok: boolean, ...: any): (boolean, ...any)
+    if ok then
+        return true, ...
+    end
+    return false
+end
+
+-- The same, but returns (succeeded, values...) instead of raising an error.
+function Calc.guard(call: (...any) -> ...any, log: (string) -> (), tag: string): (string, string, ...any) -> (boolean, ...any)
+    local gated = Calc.gate(call, log, tag)
+    return function(name: string, sig: string, ...: any): (boolean, ...any)
+        return no_error(pcall(gated, name, sig, ...))
+    end
+end
+
+local function table_ms(from: number, mins: number): number
+    local t, stop, ms = from, from + mins, 0.0
+    while t < stop do
+        local slot = t // SLOT
+        local e = math.min(stop, (slot + 1) * SLOT)
+        ms += (e - t) * SLOT_MS[slot % #SLOT_MS + 1]
+        t = e
+    end
+    return ms
+end
+
+local function table_min(from: number, ms: number): number
+    local t, slot = from, from // SLOT
+    for _ = 1, #SLOT_MS do
+        local rate = SLOT_MS[slot % #SLOT_MS + 1]
+        local whole = ((slot + 1) * SLOT - t) * rate
+        if ms <= whole then
+            return t - from + ms / rate
+        end
+        ms -= whole
+        slot += 1
+        t = slot * SLOT
+    end
+    return t - from + ms / SLOT_MS[slot % #SLOT_MS + 1]
 end
 
 function Calc.clock_update(now: number, h: number, m: number, sec: number)
@@ -64,7 +124,7 @@ function Calc.clock_update(now: number, h: number, m: number, sec: number)
                 host_log(string.format("game clock jumped %d game s in %.1f s: clock speed measured again",
                     d, now - rate_last_real))
             end
-            rate_samples = {}
+            rate_samples, clock_k = {}, 1
         else
             rate_game_total += d
         end
@@ -81,8 +141,10 @@ function Calc.clock_update(now: number, h: number, m: number, sec: number)
     local first = rate_samples[1]
     local span, dg = now - first[1], rate_game_total - first[2]
     if span >= RATE_MIN_SPAN and dg > 0 then
-        ms_per_min = math.clamp(span * 1000 / (dg / 60), 2000, 12000)
+        ms_per_min = math.clamp(span * 1000 / (dg / 60), 1000, 12000)
         rate_span = span
+        local mins = dg / 60
+        clock_k = ms_per_min * mins / table_ms((g / 60 - mins) % 1440, mins)
     end
 end
 
@@ -98,24 +160,27 @@ function Calc.rate_span(): number
     return rate_span
 end
 
--- Real seconds to game minutes, for durations. Always 6 s per minute, so that the same route
--- always shows the same time.
-function Calc.gmin(s: number): number
-    return s * 1000 / MS_PER_GAME_MINUTE
+-- Real seconds to game minutes, for durations. after = real seconds until this part starts.
+-- The game clock runs faster at night, so it follows the table hour by hour.
+function Calc.gmin(s: number, after: number?): number
+    local ms = 1000 / clock_k
+    if after ~= nil and after > 0 then
+        return table_min(now_min, (after + s) * ms) - table_min(now_min, after * ms)
+    end
+    return table_min(now_min, s * ms)
 end
 
--- Game clock time in s real seconds, as minute of the day (may exceed one day). Uses the measured clock
--- speed, because the player compares it with the clock in the game.
+-- Game clock time in s real seconds, as minute of the day (may exceed one day).
 function Calc.arrive_min(s: number): number
-    return now_min + s * 1000 / ms_per_min
+    return now_min + Calc.gmin(s)
 end
 
 function Calc.walk_seconds(left: number, lift_s: number): number
     return left / Calc.walk_speed() + lift_s
 end
 
-function Calc.walk_minutes(left: number, lift_s: number): number
-    return Calc.gmin(Calc.walk_seconds(left, lift_s))
+function Calc.walk_minutes(left: number, lift_s: number, after: number?): number
+    return Calc.gmin(Calc.walk_seconds(left, lift_s), after)
 end
 
 function Calc.cap(s: string): string
@@ -135,10 +200,10 @@ function Calc.fmt_game_time(min: number): string
         return string.format("%d min", m)
     elseif m < 24 * 60 then
         local h, r = m // 60, m % 60
-        return if r == 0 then string.format("%d hr", h) else string.format("%d hr %d min", h, r)
+        return if r == 0 then string.format("%dh", h) else string.format("%dh %dm", h, r)
     end
     local d, h = m // (24 * 60), (m % (24 * 60)) // 60
-    return if h == 0 then string.format("%d d", d) else string.format("%d d %d hr", d, h)
+    return if h == 0 then string.format("%dd", d) else string.format("%dd %dh", d, h)
 end
 
 function Calc.fmt_clock(total: number): string
@@ -264,9 +329,9 @@ local DRIVE_V_REF = 20.0
 Calc.DRIVE_V_REF = DRIVE_V_REF
 type Group = { l1: number, l2: number, half_m: number?, prior: number? }
 local DRIVE_DEFAULT: { [string]: Group } = {
-    car = { l1 = DRIVE_V_REF / 18, l2 = 0.85 },
-    moto = { l1 = DRIVE_V_REF / 28, l2 = 0.65 },
-    bike = { l1 = DRIVE_V_REF / 11, l2 = 1.4 },
+    car = { l1 = DRIVE_V_REF / 18.7, l2 = 1.01 },
+    moto = { l1 = DRIVE_V_REF / 23.2, l2 = 0.87 },
+    bike = { l1 = DRIVE_V_REF / 9.3, l2 = 1.8 },
     walk = { l1 = DRIVE_V_REF / WALK_DEFAULT, l2 = 1, half_m = 5000, prior = 600 / DRIVE_V_REF },
 }
 local DRIVE_HALF_M = 30000.0

@@ -619,7 +619,6 @@ end
 -- are needed: without them messages are never freed, and after 32 no more appear.
 local NOTIFY = "VISE::_PHONE_NOTIFY"
 local NOTIFY_SMS = 1
-local notify_dead = false
 
 local function cstr(s: string): buffer
     local b = buffer.create(#s + 1)
@@ -628,19 +627,14 @@ local function cstr(s: string): buffer
 end
 
 function Ui.notice(text: string)
-    if notify_dead or not ui_ready() then
+    if not ui_ready() then
         log("notice not shown: " .. text)
         return
     end
     local name = cstr(app_name)
-    local ok, id = pcall(call, NOTIFY, "u32,buf,buf,buf,u32,u64,u32->u32", 0, name, name, cstr(text), NOTIFY_SMS,
+    local ok = pcall(call, NOTIFY, "u32,buf,buf,buf,u32,u64,u32->u32", 0, name, name, cstr(text), NOTIFY_SMS,
         app_icon() or 0, NOTICE_SECONDS * 1000)
-    if ok then
-        log("notice shown: " .. text)
-    else
-        notify_dead = true
-        log("notice failed, never called again: " .. string.sub(tostring(id), 1, 100) .. " (" .. text .. ")")
-    end
+    log((if ok then "notice shown: " else "notice failed: ") .. text)
 end
 
 local h_trip: any = nil
@@ -1022,7 +1016,6 @@ end
 local function draw_bus_option(W: number, y: number, op: any, sel: boolean, v: View): number
     local bg, fg, mg = tone(sel)
     local h = if sel then 136 else 104
-    local gmin = Calc.gmin
     Draw.round_rect(32, y, W - 64, h, 28, bg)
     local car = op.bike ~= nil and op.bike.kind == "car"
     local n = 0
@@ -1050,8 +1043,24 @@ local function draw_bus_option(W: number, y: number, op: any, sel: boolean, v: V
         local x = 44 + n * 56
         Draw.text(op.legs[1].name, x, y + 16, { size = 30, color = fg, bold = true, max_width = W - 60 - tw - 24 - x })
     end
-    Draw.text(string.format("$%d · Walk %d%s · wait %d · ride %d min", op.fare, math.round(Calc.walk_minutes(op.walk1_m + op.walk2_m, op.lift_s)),
-        if op.bike ~= nil or op.bike2 ~= nil then string.format(" · %s %d", if car then "drive" else "bike", math.round(gmin(op.bike_s))) else "", math.round(gmin(op.wait_s)), math.round(gmin(op.ride_s))), 60, y + 62, { size = 22, color = mg })
+    local at, walk, bike, wait, ride = 0.0, 0.0, 0.0, 0.0, 0.0
+    local function part(s: number): number
+        local m = Calc.gmin(s, at)
+        at += s
+        return m
+    end
+    for _, leg in op.legs do
+        walk += part(Calc.walk_seconds(leg.walk_m, leg.lift_s))
+        bike += part(leg.bike_s)
+        wait += part(leg.wait_s)
+        ride += part(leg.ride_s)
+    end
+    walk += part(Calc.walk_seconds(op.walk2_m, 0))
+    if op.bike2 ~= nil then
+        bike += part(op.bike2_s)
+    end
+    Draw.text(string.format("$%d · Walk %d%s · wait %d · ride %dm", op.fare, math.round(walk),
+        if op.bike ~= nil or op.bike2 ~= nil then string.format(" · %s %d", if car then "drive" else "bike", math.round(bike)) else "", math.round(wait), math.round(ride)), 60, y + 62, { size = 22, color = mg })
     if not sel then
         return h
     end
@@ -1086,9 +1095,9 @@ local function trip_steps(t: { [string]: any }, v: View): { { [string]: any } }
         local car = by_car(v, t)
         if by == "fetch" then
             local b = v.fetch or (if final and not t.out_on then t.bike2 else t.bike)
-            table.insert(steps, { icon = "walk", text = "Walk to the " .. Calc.SHARE_NAMES[b.kind], min = 0, now = true, done = false })
+            table.insert(steps, { icon = "walk", text = "Walk to the " .. Calc.SHARE_NAMES[b.kind], s = 0, now = true, done = false })
         end
-        table.insert(steps, { icon = if car then "car" else "bike", text = (if car then "Drive to " else "Ride to ") .. to, min = Calc.gmin(s), now = by == "ride", done = false })
+        table.insert(steps, { icon = if car then "car" else "bike", text = (if car then "Drive to " else "Ride to ") .. to, s = s, now = by == "ride", done = false })
     end
     for i, leg in legs do
         local has_walk = leg.walk_m > 0 or leg.bike_s > 0 or (i == cur and by == "ride")
@@ -1097,7 +1106,7 @@ local function trip_steps(t: { [string]: any }, v: View): { { [string]: any } }
         elseif has_walk then
             local change = if leg.kind.id == "rail" then "Change to the next station" else "Change to the " .. leg.kind.stop_word
             table.insert(steps, { icon = "walk", text = if i > 1 then change else "Walk to the " .. leg.kind.stop_word,
-                min = Calc.walk_minutes(leg.walk_m, leg.lift_s), now = i == cur and walking, done = i < cur or (i == cur and not walking) })
+                s = Calc.walk_seconds(leg.walk_m, leg.lift_s), now = i == cur and walking, done = i < cur or (i == cur and not walking) })
         end
         local now_here = i == cur and not (walking and has_walk)
         local text = leg.name
@@ -1106,17 +1115,23 @@ local function trip_steps(t: { [string]: any }, v: View): { { [string]: any } }
         elseif now_here and t.phase == "ride" then
             text = "On " .. leg.label
         end
-        table.insert(steps, { icon = leg.kind.id, text = text, min = Calc.gmin(leg.wait_s + leg.ride_s), now = now_here,
+        table.insert(steps, { icon = leg.kind.id, text = text, s = leg.wait_s + leg.ride_s, now = now_here,
             done = i < cur })
     end
     if final and (by == "fetch" or by == "ride") then
         riding("destination", t.bike2_s)
     elseif not final and t.bike2 ~= nil then
         table.insert(steps, { icon = "bike", text = Calc.cap(Calc.SHARE_NAMES[t.bike2.kind]) .. " to destination",
-            min = Calc.gmin(Calc.walk_seconds(t.walk2_m, 0) + t.bike2_s), now = false, done = false })
+            s = Calc.walk_seconds(t.walk2_m, 0) + t.bike2_s, now = false, done = false })
     else
-        table.insert(steps, { icon = "walk", text = "Walk to destination", min = Calc.walk_minutes(t.walk2_m, 0),
+        table.insert(steps, { icon = "walk", text = "Walk to destination", s = Calc.walk_seconds(t.walk2_m, 0),
             now = final, done = false })
+    end
+    local tail = 0.0
+    for i = #steps, 1, -1 do
+        local s = steps[i]
+        tail += s.s
+        s.min = Calc.gmin(s.s, math.max(0, (t.rem or 0) - tail))
     end
     return steps
 end

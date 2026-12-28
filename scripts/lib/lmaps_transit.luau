@@ -36,12 +36,15 @@ local KINDS: { [string]: Kind } = {
         at_stop_m = 30, at_stop_r = 15, on_dist = 15, off_dist = 30, board_moved = 30, ride_point = false, game_line = true },
 }
 
+local LATE_S: { [string]: number } = { ["Mule City Line"] = 60, ["Mule Airport Line"] = 60 }
+
 export type Line = {
     key: string,
     kind: Kind,
     name: string,
     label: string,
     loop_s: number,
+    late_s: number,
     speed: number,
     seg_len: { number },
     seg_x: { number },
@@ -100,7 +103,7 @@ for i, d in Data.lines do
     local kind = KINDS[d.kind]
     local l: Line = {
         key = d.key, kind = kind, name = d.name, label = string.format(kind.label, d.name),
-        loop_s = d.loop_s,
+        loop_s = d.loop_s, late_s = LATE_S[d.name] or 0,
         speed = 0,
         seg_len = {}, seg_x = {}, seg_y = {}, seg_z = {}, seg_stop = {}, cum_s = {},
     }
@@ -270,6 +273,14 @@ function Transit.ride_s(li: number, from_seg: number, to_seg: number): number
     return if d < 0 then d + l.loop_s else d
 end
 
+function Transit.trip_s(li: number, from_seg: number, to_seg: number, left: number?): number
+    local all, late = Transit.ride_s(li, from_seg, to_seg), lines[li].late_s
+    if left == nil then
+        return all + late
+    end
+    return left + late * (if all > 0 then math.min(1, left / all) else 0)
+end
+
 function Transit.stops_between(li: number, from_seg: number, to_seg: number): number
     local l = lines[li]
     local n = #l.seg_len
@@ -338,6 +349,10 @@ function Transit.next_vehicle(li: number, seg: number, walk_s: number, now: numb
         return first + lines[li].loop_s, false
     end
     return best, best_at
+end
+
+function Transit.vehicles_of(li: number): { Vehicle }
+    return vehicles[li] or {}
 end
 
 function Transit.nearest_vehicle(li: number, x: number, y: number, z: number, max_dz: number): (number, Vehicle?)
@@ -547,7 +562,12 @@ local function ride_round(boards: { [number]: { Board } }, only: { [number]: num
                 end
                 if bk > 0 then
                     local before = list[bk].since or 0
-                    table.insert(out, { t = at[bk] + bride, feel = best, line = li, stop = ev.stop, seg = ev.seg, from = list[bk],
+                    local late = l.late_s
+                    if late > 0 and before > 0 then
+                        late *= math.clamp(1 - before / bride, 0, 1)
+                    end
+                    bride += late
+                    table.insert(out, { t = at[bk] + bride, feel = best + late * per_s, line = li, stop = ev.stop, seg = ev.seg, from = list[bk],
                         board_in = at[bk] + before, ride_s = bride - before, live = live[bk] })
                 end
             end

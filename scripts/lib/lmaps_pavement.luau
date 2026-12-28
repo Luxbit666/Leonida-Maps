@@ -22,9 +22,9 @@ type End = { x: number, y: number, z: number?, avoid: { Pt }, cells: { { number 
     seen: { [number]: boolean }, hits: { Snap }, on_gaps: boolean }
 export type Job = { [string]: any }
 
--- Steps per frame. VISE stops a callback after 120,000 loop iterations and function calls; this counts
--- fewer of them than VISE does, hence the margin.
-Pave.BUDGET = 15000
+-- Steps per frame. VISE stops a callback after 120,000 loop iterations and function calls, all subsystems
+-- together; this counts far fewer of them than VISE does: 5000 here is about 45,000 there.
+Pave.BUDGET = 5000
 
 local X0, Y0, Z0, CELL = -8300, -7350, -20, 200
 -- Every pavement up to SNAP_EXTRA metres farther than the nearest one is a candidate for joining the network.

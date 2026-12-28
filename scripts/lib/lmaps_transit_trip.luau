@@ -71,7 +71,7 @@ local picks_wx, picks_wy = math.huge, math.huge
 local job: { [string]: any }? = nil
 local follow: { [number]: { n: number, x: number, y: number, on: boolean } } = {}
 local follow_at = -math.huge
-local maybe: { [number]: number }? = nil
+local maybe: { [number]: { [number]: number } }? = nil
 local aboard: { line: number, veh: any }? = nil
 local last_x, last_y = 0.0, 0.0
 local bike_was = "none"
@@ -118,11 +118,14 @@ local function ride_left(t: { [string]: any }, px: number, py: number): (number,
         end
     end
     local rem = dist(px, py, l.seg_x[best_s + 1], l.seg_y[best_s + 1]) / l.speed + Transit.ride_s(t.line, best_s, t.aseg)
-    return rem, Transit.stops_between(t.line, (best_s - 1) % n, t.aseg)
+    return Transit.trip_s(t.line, t.bseg, t.aseg, rem), Transit.stops_between(t.line, (best_s - 1) % n, t.aseg)
 end
 
-local function walk_left(left: number?, px: number, py: number, x: number, y: number): number
-    return left or dist(px, py, x, y) * Transit.WALK_DETOUR
+local function walk_seconds(walk: { [string]: any }?, px: number, py: number, x: number, y: number, guess: number?): number
+    if walk ~= nil and walk.left ~= nil and walk.to ~= nil and dist(walk.to[1], walk.to[2], x, y) <= Calc.TARGET_MOVED then
+        return Calc.walk_seconds(walk.left, walk.lift_s)
+    end
+    return Calc.walk_seconds(guess or dist(px, py, x, y) * Transit.WALK_DETOUR, 0)
 end
 
 local function bike_speed(): number
@@ -133,8 +136,8 @@ local function car_speed(): number
     return 1 / Calc.drive_seconds(Calc.drive_last_car(), 1 / Calc.DRIVE_V_REF, nil)
 end
 
-local function access_seconds(t: { [string]: any }, px: number, py: number, gx: number, gy: number, left: number?,
-    lift_s: number): number
+local function access_seconds(t: { [string]: any }, px: number, py: number, gx: number, gy: number,
+    walk: { [string]: any }): number
     local v = if t.bike ~= nil and t.bike.kind == "car" then car_speed() else bike_speed()
     local to, from = nil :: number?, nil :: number?
     if t.phase == "to_stop" then
@@ -147,10 +150,10 @@ local function access_seconds(t: { [string]: any }, px: number, py: number, gx: 
         return if s ~= nil then s + Transit.BIKE_PARK_S else Transit.bike_seconds(v, px, py, gx, gy, to)
     elseif t.going == "fetch" then
         local at = t.fetch_at
-        return Calc.walk_seconds(walk_left(left, px, py, at[1], at[2]), lift_s)
+        return walk_seconds(walk, px, py, at[1], at[2])
             + Transit.bike_seconds(v, at[1], at[2], gx, gy, to, from)
     end
-    return Calc.walk_seconds(walk_left(left or (if to ~= nil then Transit.walk_m(to, px, py) else nil), px, py, gx, gy), lift_s)
+    return walk_seconds(walk, px, py, gx, gy, if to ~= nil then Transit.walk_m(to, px, py) else nil)
 end
 
 local function after_leg(t: { [string]: any }, i: number): number
@@ -162,21 +165,20 @@ local function after_leg(t: { [string]: any }, i: number): number
     return s
 end
 
-local function trip_remaining(t: { [string]: any }, px: number, py: number, left: number?, lift_s: number):
+local function trip_remaining(t: { [string]: any }, px: number, py: number, walk: { [string]: any }):
     (number?, number?, boolean)
     if t.phase == "to_dest" then
         local to = t.to
         local gx, gy = if to ~= nil then to[1] else t.wx, if to ~= nil then to[2] else t.wy
         if to == nil and t.out_on then
-            return access_seconds(t, px, py, gx, gy, left, lift_s), nil, false
+            return access_seconds(t, px, py, gx, gy, walk), nil, false
         end
-        local d = walk_left(left, px, py, gx, gy)
         local later = 0.0
         if to ~= nil then
             local nxt = t.legs[t.leg + 1]
             later = nxt.wait_s + nxt.ride_s + after_leg(t, t.leg + 1)
         end
-        return Calc.walk_seconds(d, lift_s) + later, nil, false
+        return walk_seconds(walk, px, py, gx, gy) + later, nil, false
     end
     local later = after_leg(t, t.leg)
     if t.phase == "ride" then
@@ -185,13 +187,13 @@ local function trip_remaining(t: { [string]: any }, px: number, py: number, left
     end
     local walk1 = 0.0
     if t.phase == "to_stop" then
-        walk1 = access_seconds(t, px, py, t.bx, t.by, left, lift_s)
+        walk1 = access_seconds(t, px, py, t.bx, t.by, walk)
     end
     local eta, at = Transit.next_vehicle(t.line, t.bseg, walk1, now())
     if eta == nil then
         return nil, nil, false
     end
-    return eta + Transit.ride_s(t.line, t.bseg, t.aseg) + later, eta, at
+    return eta + Transit.trip_s(t.line, t.bseg, t.aseg) + later, eta, at
 end
 
 local function line_stop(why: string)
@@ -383,19 +385,33 @@ end
 -- Taking the nearest one is wrong when two vehicles share a stop.
 local function which_line(px: number, py: number, pz: number, was: { line: number, veh: any }?): { line: number, veh: any }?
     local known = maybe
-    local left: { [number]: number } = {}
+    local left: { [number]: { [number]: number } } = {}
     local count, found = 0, nil :: { line: number, veh: any }?
     for li, l in Transit.lines do
-        local misses = if known ~= nil then known[li] else 0
-        if misses ~= nil then
-            local d, veh = Transit.nearest_vehicle(li, px, py, pz, SAME_LEVEL)
-            local near = d <= l.kind.off_dist
-            misses = if near then 0 else misses + 1
-            if near or (known ~= nil and misses < CHECKS) then
-                left[li] = misses
-                count += 1
-                found = if near then { line = li, veh = veh } elseif was ~= nil and was.line == li then was else nil
+        local mine = if known ~= nil then known[li] else nil
+        if known ~= nil and mine == nil then
+            continue
+        end
+        local keep: { [number]: number } = {}
+        local any, best, best_veh = false, math.huge, nil :: any
+        for i, veh in Transit.vehicles_of(li) do
+            local misses = if mine ~= nil then mine[i] else 0
+            if misses ~= nil then
+                local d = if math.abs(veh.z - pz) < SAME_LEVEL then dist(px, py, veh.x, veh.y) else math.huge
+                local near = d <= l.kind.off_dist
+                misses = if near then 0 else misses + 1
+                if near or (mine ~= nil and misses < CHECKS) then
+                    keep[i], any = misses, true
+                    if near and d < best then
+                        best, best_veh = d, veh
+                    end
+                end
             end
+        end
+        if any then
+            left[li] = keep
+            count += 1
+            found = if best_veh ~= nil then { line = li, veh = best_veh } elseif was ~= nil and was.line == li then was else nil
         end
     end
     maybe = if count > 0 then left else nil
@@ -546,7 +562,7 @@ end
 local function set_going(t: { [string]: any }, by: { [string]: any })
     local was = t.going
     t.ride_s = by.ride_s
-    if by.riding or (t.out_on and by.in_vehicle) then
+    if (by.riding and t.to ~= nil) or (t.out_on and by.in_vehicle) then
         t.going = "ride"
     elseif by.fetch ~= nil then
         t.going, t.fetch_at = "fetch", by.fetch.at
@@ -573,8 +589,8 @@ local function tell_bike(t: { [string]: any }, px: number, py: number, walk: { [
         return
     end
     local at, word = share.at, Calc.SHARE_NAMES[share.kind]
-    local on_foot = Calc.walk_seconds(walk_left(walk.left, px, py, t.wx, t.wy), walk.lift_s)
-    local by_bike = Calc.walk_seconds(walk_left(nil, px, py, at[1], at[2]), 0)
+    local on_foot = walk_seconds(walk, px, py, t.wx, t.wy)
+    local by_bike = walk_seconds(nil, px, py, at[1], at[2])
         + Transit.bike_seconds(bike_speed(), at[1], at[2], t.wx, t.wy)
     if on_foot - by_bike >= BIKE_TIP_SAVES then
         t.told_bike = true
@@ -677,14 +693,14 @@ local function plan_way(j: { [string]: any }, bike: { [string]: any }?, out: boo
     return Transit.plan(j.px, j.py, j.wx, j.wy, now(), Calc.walk_speed(), max, b, if out then v else nil, j.aboard)
 end
 
--- Plans are computed one kind per frame, and the list is replaced when all are done.
+-- Only queues the work: Trip.frame computes one kind per call, and the list is replaced when all are done.
 local function plan_start(px: number, py: number, wx: number, wy: number, bike: { [string]: any }?, car: { [string]: any }?)
     local on = if now() - follow_at < ABOARD_GAP then aboard else nil
     if on ~= nil then
         bike, car = nil, nil
     end
     local own = if bike ~= nil and bike.kind == "own" then bike else nil
-    local todo: { any } = { { bike = own, out = true } }
+    local todo: { any } = { { base = true }, { bike = own, out = true } }
     if bike ~= nil and own == nil then
         table.insert(todo, { bike = bike, out = false })
         table.insert(todo, { bike = bike, out = true })
@@ -692,23 +708,25 @@ local function plan_start(px: number, py: number, wx: number, wy: number, bike: 
     if car ~= nil then
         table.insert(todo, { bike = car, out = false })
     end
-    local j: { [string]: any } = { px = px, py = py, wx = wx, wy = wy, todo = todo, rented = {}, aboard = on }
-    j.base = plan_way(j, own, false, MAX_OPTIONS)
-    if on ~= nil and #j.base == 0 then
-        j.aboard = nil
-        table.insert(j.todo, 1, { base = true })
-    end
-    job = j
+    job = { px = px, py = py, wx = wx, wy = wy, todo = todo, rented = {}, aboard = on, own = own }
 end
 
-local function plan_step()
+function Trip.busy(): boolean
+    return job ~= nil
+end
+
+function Trip.frame()
     local j = job
     if j == nil then
         return
     end
     local way = table.remove(j.todo, 1)
     if way.base then
-        j.base = plan_way(j, nil, false, MAX_OPTIONS)
+        j.base = plan_way(j, j.own, false, MAX_OPTIONS)
+        if j.aboard ~= nil and #j.base == 0 then
+            j.aboard = nil
+            table.insert(j.todo, 1, way)
+        end
     else
         for _, op in plan_way(j, way.bike, way.out, math.huge) do
             table.insert(j.rented, op)
@@ -744,7 +762,6 @@ function Trip.tick(px: number, py: number, wx: number, wy: number, show: boolean
     driving: boolean?, car: { [string]: any }?)
     local clock = now()
     last_x, last_y = px, py
-    plan_step()
     local r = pending_reply
     local t = trip
     if r ~= nil then
@@ -824,7 +841,7 @@ function Trip.step(wx: number, wy: number, px: number, py: number, pz: number,
     set_walk_target(tp)
     tell_bike(tp, px, py, walk, by)
     line_watch(tp, px, py)
-    local rem, bus, at = trip_remaining(tp, px, py, walk.left, walk.lift_s)
+    local rem, bus, at = trip_remaining(tp, px, py, walk)
     tp.rem, tp.bus, tp.at_stop = rem, bus, at
     if tp.phase == "ride" then
         tp.out_on = nil

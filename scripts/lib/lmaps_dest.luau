@@ -22,10 +22,11 @@ local saw_planning = false
 local new_waypoint = false
 local press_left = 0
 local moved = 0.0
+local dist2: any = nil
 local map_opened_at: number? = nil
 
 function Dest.init(host: any)
-    call, log, now, moved = host.call, host.log, host.now, host.moved
+    call, log, now, dist2, moved = host.call, host.log, host.now, host.dist2, host.moved
 end
 
 function Dest.read(): boolean
@@ -34,7 +35,7 @@ function Dest.read(): boolean
         return false
     end
     local x, y, z = call("MAP::_GET_WAYPOINT_COORDS", "->v3")
-    if not has_waypoint or math.abs(x - wp_xyz[1]) + math.abs(y - wp_xyz[2]) > moved then
+    if not has_waypoint or dist2({ x, y }, wp_xyz) > moved then
         new_waypoint = true
     end
     has_waypoint, wp_xyz = true, { x, y, z }

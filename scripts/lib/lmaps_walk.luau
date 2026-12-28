@@ -89,7 +89,7 @@ local drawing: { [string]: any }? = nil
 
 local at_px, at_py, at_pz = 0.0, 0.0, 0.0
 local in_vehicle = false
-local status = { state = "planning", at_end = nil :: boolean?, off = false, left = nil :: number?, lift_s = 0.0 }
+local status = { state = "planning", at_end = nil :: boolean?, off = false, left = nil :: number?, lift_s = 0.0, to = nil :: Goal? }
 
 local route_preview = false
 local chosen: Goal? = nil
@@ -424,6 +424,7 @@ function Walk.tick(px: number, py: number, pz: number, veh: boolean): { [string]
     local st = status
     local v = Walk.info()
     st.state, st.at_end, st.off, st.left, st.lift_s = v.state, at_end, is_off, v.left, v.lift_s
+    st.to = if L ~= nil then goal else nil
     return st
 end
 
@@ -464,7 +465,7 @@ function Walk.info(): { [string]: any }
 end
 
 local function same_target(a: Pt, b: Pt): boolean
-    return math.abs(b[1] - a[1]) + math.abs(b[2] - a[2]) <= H.calc.TARGET_MOVED
+    return dist2(a, b) <= H.calc.TARGET_MOVED
 end
 
 local function changed(): boolean

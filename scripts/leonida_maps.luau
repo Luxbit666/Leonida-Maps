@@ -48,7 +48,6 @@ local told_id = 0
 
 local player_xyz: { number } = { 0, 0, 0 }
 local in_vehicle = false
-local riding = false
 
 local function log(msg: string)
     vise.log("[LMAPS] " .. msg)
@@ -74,17 +73,18 @@ local function script_now(): number
     return clock
 end
 Calc.init({ log = log })
-Ui.init({ call = N.call, handle_valid = N.handle_valid, input = vise.input,
+local call_native = Calc.gate(N.call, log)
+Ui.init({ call = call_native, handle_valid = N.handle_valid, input = vise.input,
     app_name = App.LABEL, app_icon = App.icon, ui_ready = vise.gameui.available,
     log = log, log_once = log_once, now = script_now, calc = Calc })
 Line.init({ emit = vise.events.emit })
-Dest.init({ call = N.call, log = log, now = script_now, moved = Calc.TARGET_MOVED })
+Dest.init({ call = call_native, log = log, now = script_now, dist2 = Calc.dist2, moved = Calc.TARGET_MOVED })
 App.init({ gameui = vise.gameui, ui = Ui, log = log, log_once = log_once, now = script_now })
 
-Walk.init({ call = N.call, log = log, now = script_now, calc = Calc, draw_line = Line.draw,
+Walk.init({ call = call_native, log = log, now = script_now, calc = Calc, draw_line = Line.draw,
     wide_path = Line.wide_path, parked = Drive.parked })
 
-Drive.init({ call = N.call, handle_valid = N.handle_valid, log = log, now = script_now, calc = Calc, events = vise.events,
+Drive.init({ call = call_native, handle_valid = N.handle_valid, log = log, now = script_now, calc = Calc, events = vise.events,
     memory = vise.memory, draw_line = Line.draw, slot_free = function()
         return Trip.current() == nil
     end })
@@ -108,7 +108,7 @@ local function drive_save()
     end
 end
 
-Trip.init({ transit = Transit, calc = Calc, call = N.call, events = vise.events, log = log, log_once = log_once,
+Trip.init({ transit = Transit, calc = Calc, call = call_native, events = vise.events, log = log, log_once = log_once,
     now = script_now, notice = Ui.notice, draw_line = Line.draw, reached = Walk.reached,
     arrive_height = Walk.ARRIVE_HEIGHT })
 
@@ -143,9 +143,9 @@ local function hint_tick()
 end
 
 local function read_player()
-    local ped = N.call("PLAYER::PLAYER_PED_ID", "->h")
-    player_xyz = { N.call("ENTITY::GET_ENTITY_COORDS", "h,b->v3", ped, true) }
-    in_vehicle = N.call("PED::IS_PED_IN_ANY_VEHICLE", "h,b,b,b->b", ped, false, false, false) == true
+    local ped = call_native("PLAYER::PLAYER_PED_ID", "->h")
+    player_xyz = { call_native("ENTITY::GET_ENTITY_COORDS", "h,b->v3", ped, true) }
+    in_vehicle = call_native("PED::IS_PED_IN_ANY_VEHICLE", "h,b,b,b->b", ped, false, false, false) == true
 end
 
 local function end_nav(why: string, trip_msg: string?)
@@ -156,9 +156,9 @@ local function end_nav(why: string, trip_msg: string?)
 end
 
 local function clock_tick()
-    local h = N.call("CLOCK::GET_CLOCK_HOURS", "->i32")
-    local m = N.call("CLOCK::GET_CLOCK_MINUTES", "->i32")
-    local sec = N.call("CLOCK::GET_CLOCK_SECONDS", "->i32")
+    local h = call_native("CLOCK::GET_CLOCK_HOURS", "->i32")
+    local m = call_native("CLOCK::GET_CLOCK_MINUTES", "->i32")
+    local sec = call_native("CLOCK::GET_CLOCK_SECONDS", "->i32")
     if type(h) ~= "number" or type(m) ~= "number" or type(sec) ~= "number" then
         return
     end
@@ -209,9 +209,8 @@ local function nav_update()
     local st = Walk.tick(px, py, pz, in_vehicle)
 
     local ride = Drive.info().ride
-    local tp = Trip.step(x, y, px, py, pz, st, { riding = riding and in_vehicle, ride_s = if ride ~= nil then ride.seconds else nil,
+    local tp = Trip.step(x, y, px, py, pz, st, { riding = Drive.info().driving, ride_s = if ride ~= nil then ride.seconds else nil,
         fetch = Walk.info().fetch, in_vehicle = in_vehicle, share = Drive.info().share })
-    riding = false
     if tp ~= nil then
         choice_wp = wp
     elseif choice == "trip" or (not in_vehicle and Calc.dist2(wp, choice_wp) > Calc.TARGET_MOVED) then
@@ -232,6 +231,7 @@ local function nav_update()
             if tp.hold or Walk.fetch_step(bike) then
                 return
             end
+            local riding = false
             if in_vehicle then
                 Walk.stop("in a vehicle on the way to the station")
                 riding = Drive.ride_to(tp.to)
@@ -368,6 +368,25 @@ local function run_command(cmd: string, arg: number?)
     end
 end
 
+-- Work that takes many frames. VISE stops on_tick after 120,000 steps, all modules together, so only one of
+-- these runs per frame, in turn.
+local HEAVY = {
+    { what = "walk route", busy = Walk.busy, frame = Walk.frame },
+    { what = "drive route", busy = Drive.busy, frame = Drive.frame },
+    { what = "transit plans", busy = Trip.busy, frame = Trip.frame },
+}
+local heavy_last = 0
+local function heavy_frame()
+    for k = 1, #HEAVY do
+        local i = (heavy_last + k - 1) % #HEAVY + 1
+        if HEAVY[i].busy() then
+            heavy_last = i
+            guarded(HEAVY[i].what, HEAVY[i].frame)
+            return
+        end
+    end
+end
+
 local function tick_open()
     if not App.keep() then
         return
@@ -400,12 +419,7 @@ vise.on_tick(function(dt: number)
         guarded("drive", drive_tick)
         guarded("progress", report_progress)
     end
-    if Drive.busy() then
-        guarded("drive route", Drive.frame)
-    end
-    if Walk.busy() then
-        Walk.frame()
-    end
+    heavy_frame()
     local show = App.is_open() and Ui.shows_transit(view)
     local to = if Dest.active() then Dest.xyz() else player_xyz
     guarded("transit", Trip.tick, player_xyz[1], player_xyz[2], to[1], to[2], show, if show then bike_for_station() else nil,
