@@ -35,6 +35,17 @@ Calc.SPOT_SEEN = 120.0
 Calc.SHARE_NAMES = { bike = "Lombike", scooter = "scooter", personal = "bike", car = "car" } :: { [string]: string }
 
 local host_log: (string) -> () = function(_) end
+
+function Calc.fill(s: string, ...: any): string
+    if select("#", ...) == 0 then
+        return s
+    end
+    local args = { ... }
+    return (string.gsub(s, "{(%d)}", function(i)
+        return tostring(args[tonumber(i) :: number])
+    end))
+end
+local text: (string, ...any) -> string = Calc.fill
 local now_min = 0
 local ms_per_min = 6000.0
 local clock_k = 1.0
@@ -47,6 +58,9 @@ local rate_span = 0.0
 function Calc.init(host: { [string]: any })
     if host.log ~= nil then
         host_log = host.log
+    end
+    if host.text ~= nil then
+        text = host.text
     end
 end
 
@@ -184,37 +198,47 @@ function Calc.walk_minutes(left: number, lift_s: number, after: number?): number
 end
 
 function Calc.cap(s: string): string
-    return string.upper(string.sub(s, 1, 1)) .. string.sub(s, 2)
+    local a, b = string.byte(s, 1, 2)
+    if a == nil or a < 0x80 then
+        return string.upper(string.sub(s, 1, 1)) .. string.sub(s, 2)
+    elseif (a == 0xC3 and b >= 0xA0 and b <= 0xBE) or (a == 0xD0 and b >= 0xB0) then
+        return string.char(a, b - 32) .. string.sub(s, 3)
+    elseif a == 0xD1 and b <= 0x8F then
+        return string.char(0xD0, b + 32) .. string.sub(s, 3)
+    end
+    return s
 end
 
 function Calc.fmt_dist(m: number): string
     if m < 995 then
-        return string.format("%d m", math.max(10, math.round(m / 10) * 10))
+        return text("{1} m", math.max(10, math.round(m / 10) * 10))
     end
-    return string.format("%.1f km", m / 1000)
+    local km = string.format("%.1f", m / 1000)
+    return text("{1} km", km, (string.gsub(km, "%.", ",")))
 end
 
 function Calc.fmt_game_time(min: number): string
     local m = math.max(1, math.round(min))
     if m < 60 then
-        return string.format("%d min", m)
+        return text("{1} min", m)
     elseif m < 24 * 60 then
         local h, r = m // 60, m % 60
-        return if r == 0 then string.format("%dh", h) else string.format("%dh %dm", h, r)
+        return if r == 0 then text("{1}h", h) else text("{1}h {2}m", h, r)
     end
     local d, h = m // (24 * 60), (m % (24 * 60)) // 60
-    return if h == 0 then string.format("%dd", d) else string.format("%dd %dh", d, h)
+    return if h == 0 then text("{1}d", d) else text("{1}d {2}h", d, h)
 end
 
 function Calc.fmt_clock(total: number): string
     local t = math.round(total)
     local day = t // (24 * 60)
     local h, m = (t // 60) % 24, t % 60
-    local s = string.format("%d:%02d %s", if h % 12 == 0 then 12 else h % 12, m, if h < 12 then "AM" else "PM")
+    local s = text(if h < 12 then "{1} AM" else "{1} PM", string.format("%d:%02d", if h % 12 == 0 then 12 else h % 12, m),
+        string.format("%d:%02d", h, m))
     if day == 1 then
-        s ..= " +1 day"
+        s ..= text(" +1 day")
     elseif day > 1 then
-        s ..= string.format(" +%d days", day)
+        s ..= text(" +{1} days", day)
     end
     return s
 end

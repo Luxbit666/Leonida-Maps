@@ -55,7 +55,8 @@ local log_once: (string) -> () = function(_: string) end
 local now: () -> number = function(): number
     return 0
 end
-local notice: (string) -> () = function(_: string) end
+local notice: (() -> string) -> () = function(_: () -> string) end
+local L: (string, ...any) -> string = function(en) return en end
 local draw_line: (number, number, { { number } }) -> () = function(_: number, _: number, _: { { number } }) end
 local reached: (number, number, number?) -> boolean = function(_: number, _: number, _: number?): boolean
     return false
@@ -461,11 +462,12 @@ local function tell_here(t: { [string]: any })
         t.told_here = true
         local nxt = t.legs[t.leg + 1]
         if nxt == nil then
-            notice(stop_label(t.alight) .. ". You can get off now.")
+            notice(function() return L("{1}. You can get off now.", L(stop_label(t.alight))) end)
         else
             local dz = Transit.stops[nxt.board].walk_z - t.az
-            notice(string.format("%s. Change here for %s%s.", stop_label(t.alight), nxt.label,
-                if dz > arrive_height then ", upstairs" elseif dz < -arrive_height then ", downstairs" else ""))
+            local where = if dz > arrive_height then "{1}. Change here for {2}, upstairs."
+                elseif dz < -arrive_height then "{1}. Change here for {2}, downstairs." else "{1}. Change here for {2}."
+            notice(function() return L(where, L(stop_label(t.alight)), L(nxt.label)) end)
         end
     end
 end
@@ -594,7 +596,9 @@ local function tell_bike(t: { [string]: any }, px: number, py: number, walk: { [
         + Transit.bike_seconds(bike_speed(), at[1], at[2], t.wx, t.wy)
     if on_foot - by_bike >= BIKE_TIP_SAVES then
         t.told_bike = true
-        notice(string.format("%s %s away. See the Bike tab.", Calc.cap(word), Calc.fmt_dist(dist(px, py, at[1], at[2]))))
+        notice(function()
+            return L("{1} {2} away. See the Bike tab.", Calc.cap(L(word)), Calc.fmt_dist(dist(px, py, at[1], at[2])))
+        end)
         trip_log(t, "%s nearby: %.0f s to the destination on foot, %.0f s by bike", word, on_foot, by_bike)
     end
 end
@@ -630,7 +634,7 @@ local function trip_step(t: { [string]: any }, px: number, py: number, pz: numbe
             k.vehicle, f.da, t.veh_d or -1, k.vehicle)
     elseif p == "ride" and not t.missed and passed_stop(t, f.da) then
         t.missed = true
-        notice("You missed your stop. Get off at the next one.")
+        notice(function() return L("You missed your stop. Get off at the next one.") end)
         trip_log(t, "passed the stop (closest %.0f m, now %.0f m)", t.min_alight, f.da)
     elseif p == "ride" and f.sure and f.away and t.on_x ~= nil and dist(px, py, t.on_x, t.on_y) <= k.board_moved then
         t.phase, t.told_next = "wait", nil
@@ -655,7 +659,7 @@ function Trip.init(host: { [string]: any })
     Transit, Calc = host.transit, host.calc
     call, emit, log, log_once, now, notice, draw_line, reached =
         host.call, host.events.emit, host.log, host.log_once, host.now, host.notice, host.draw_line, host.reached
-    arrive_height = host.arrive_height
+    arrive_height, L = host.arrive_height, host.text
     safe_call = Calc.guard(call, log, "transit")
     dist = Transit.dist
     host.events.on(TRANSIT_REPLY, function(reply: any)
@@ -751,7 +755,7 @@ local function check_wrong(t: { [string]: any })
         t.wrong = on.line
         local name = Transit.lines[on.line].label
         if name ~= t.label then
-            notice(string.format("You are on %s, not %s. To change your route, choose again in the app.", name, t.label))
+            notice(function() return L("You are on {1}, not {2}. To change your route, choose again in the app.", L(name), L(t.label)) end)
         end
         trip_log(t, "on board %s instead (%s, planned %s)", name, Transit.lines[on.line].key, Transit.lines[t.line].key)
     end
@@ -849,7 +853,7 @@ function Trip.step(wx: number, wy: number, px: number, py: number, pz: number,
         tp.stops_left = n
         if n == 1 and not tp.told_next and not tp.missed then
             tp.told_next = true
-            notice("Get off at the next stop")
+            notice(function() return L("Get off at the next stop") end)
         end
         local veh = my_vehicle(tp)
         local here = dist(tp.ax, tp.ay, px, py) < tp.kind.at_stop_m

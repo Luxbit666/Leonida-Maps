@@ -10,6 +10,7 @@
 -- Copyright (c) 2026 Geovannisz), which credits Palmshift and Phone Kit. See THIRD_PARTY_NOTICES.md.
 
 local Draw = require("ui_kit_draw")
+local Atlas = require("lmaps_ui_atlas")
 
 local Ui = {}
 
@@ -35,12 +36,15 @@ local CAMERA_LOOK = {
 local HOME_BACK = { 0x308588E6, 0x22A3B800, 0x156F7119, 0x4CF871D0 }
 local HOME_BACK_HOLD = 0.18
 
+local SHAPES_PATH = "leonida_maps/shapes.png"
 local SPLASH_PATH = "leonida_maps/splash.png"
 local SPLASH_SECONDS = 1.0
 local SPLASH_MAX = 3.0
 
 local ARRIVED_SHOW = 60.0
 local NOTICE_SECONDS = 8
+
+local LANGUAGE_POLL = 1.0
 
 local HINT_WAYPOINT_AFTER = 3.0
 local HINT_WAYPOINT_AGAIN = 7200.0
@@ -61,6 +65,7 @@ local C = {
 local TABS = { "Picks", "Drive", "Transit", "Walk", "Bike" }
 local TAB_TITLES = { "Recommended", "Driving", "Transit", "Walking", "Cycling" }
 local TAB_PICKS, TAB_DRIVE, TAB_TRANSIT, TAB_WALK, TAB_BIKE = 1, 2, 3, 4, 5
+local TAB_ICONS = { "picks", "car", "bus", "walk", "bike" }
 
 export type View = {
     has_waypoint: boolean,
@@ -111,6 +116,8 @@ local now: () -> number = function()
     return 0
 end
 local Calc: any = nil
+local Lang: any = nil
+local L: (string, ...any) -> string = function(en) return en end
 
 local tab = TAB_PICKS
 local last_wp = false
@@ -125,6 +132,7 @@ local rt_adopted = false
 local rt_next_try = 0.0
 local home_back_until: number? = nil
 
+local shapes: any = nil
 local splash: any = nil
 local splash_until = -math.huge
 local splash_seen = true
@@ -133,22 +141,23 @@ function Ui.init(host: { [string]: any })
     call, handle_valid, input = host.call, host.handle_valid, host.input
     app_name, app_icon, ui_ready = host.app_name, host.app_icon, host.ui_ready
     log, log_once, now, Calc = host.log, host.log_once, host.now, host.calc
+    Lang, L = host.lang, host.lang.t
 end
 
 local function ride_text(r: { [string]: any }): string
     local dir = if r.up then "up" else "down"
     if r.stops <= 2 then
-        return dir
+        return L(dir)
     end
     if r.name ~= nil then
-        return dir .. " to " .. r.name
+        return L(dir .. " to {1}", L(r.name))
     end
     if r.stop == r.stops then
-        return dir .. " to the top stop"
+        return L(dir .. " to the top stop")
     elseif r.stop == 1 then
-        return dir .. " to the lowest stop"
+        return L(dir .. " to the lowest stop")
     end
-    return dir .. " to stop " .. r.stop .. " of " .. r.stops .. " from the bottom"
+    return L(dir .. " to stop {1} of {2} from the bottom", r.stop, r.stops)
 end
 
 local function find_phone(): any
@@ -219,13 +228,20 @@ function Ui.canvas_unload(was_open: boolean, handed_over: boolean)
     end
 end
 
+local preloaded = false
+
 function Ui.preload()
     pcall(Draw.begin_frame, 0)
-    local ok, picture = pcall(Draw.picture, SPLASH_PATH)
-    splash = if ok then picture else nil
-    if splash == nil then
-        log_once("splash not loaded: " .. tostring(picture))
+    local function load(path: string): any
+        local ok, picture = pcall(Draw.picture, path)
+        if not ok or picture == nil then
+            log_once(path .. " not loaded: " .. tostring(picture))
+            return nil
+        end
+        return picture
     end
+    splash, shapes = load(SPLASH_PATH), load(SHAPES_PATH)
+    preloaded = true
 end
 
 local function splash_on(): boolean
@@ -304,7 +320,11 @@ local function fetch_on(v: View, page: number): { [string]: any }?
 end
 
 local function here_text(kind: string): string
-    return "The " .. Calc.SHARE_NAMES[kind] .. " is right here. Get " .. (if kind == "car" then "in." else "on.")
+    return L(if kind == "car" then "The {1} is right here. Get in." else "The {1} is right here. Get on.", L(Calc.SHARE_NAMES[kind]))
+end
+
+local function stop_name(v: View, i: number): string
+    return L(v.stop_label(i))
 end
 
 -- Metres and seconds on foot from here to the destination, and whether they come from a real route
@@ -323,15 +343,13 @@ end
 
 local function aboard_text(v: View): string?
     local d, t = v.drive, v.trip
-    local how
     if t ~= nil and t.phase == "ride" then
-        how = "on the " .. t.kind.vehicle
+        return L("You are on the {1}. Times are from where you are now.", L(t.kind.vehicle))
     elseif v.walk_state ~= "vehicle" then
         return nil
-    else
-        how = if d ~= nil and d.driving and d.mode == "bike" then "riding" else "in a vehicle"
     end
-    return "You are " .. how .. ". Times are from where you are now."
+    return L(if d ~= nil and d.driving and d.mode == "bike" then "You are riding. Times are from where you are now."
+        else "You are in a vehicle. Times are from where you are now.")
 end
 
 local function drive_seconds(v: View, page: number): (number?, boolean)
@@ -355,12 +373,12 @@ local rec_wx, rec_wy = 0.0, 0.0
 
 local function option_text(op: any): string
     local leg = op.legs[1]
-    local ride = if #op.legs > 1 then "1 transfer" elseif leg.kind.id == "bus" then Calc.cap(leg.label) else leg.name
+    local ride = if #op.legs > 1 then L("1 transfer") elseif leg.kind.id == "bus" then Calc.cap(L(leg.label)) else L(leg.name)
     if op.bike ~= nil then
-        ride = Calc.cap(Calc.SHARE_NAMES[op.bike.kind] or "ride") .. " + " .. ride
+        ride = Calc.cap(L(Calc.SHARE_NAMES[op.bike.kind] or "ride")) .. " + " .. ride
     end
     if op.bike2 ~= nil then
-        ride ..= " + " .. Calc.cap(Calc.SHARE_NAMES[op.bike2.kind])
+        ride ..= " + " .. Calc.cap(L(Calc.SHARE_NAMES[op.bike2.kind]))
     end
     return "$" .. op.fare .. " · " .. ride
 end
@@ -415,7 +433,7 @@ local function rec_data(v: View): Recommended
         cheap = if cheap ~= nil and not same_plan(v, t, cheap) then cheap else nil
         easy = if easy ~= nil and not same_plan(v, t, easy) then easy else nil
         local taken = (cheap ~= nil and trip_title == titles[ROW.CHEAP]) or (easy ~= nil and trip_title == EASY_TITLE)
-        titles[ROW_TRIP], subs[ROW_TRIP] = if taken then "Current trip" else trip_title, Calc.cap(t.label)
+        titles[ROW_TRIP], subs[ROW_TRIP] = if taken then "Current trip" else trip_title, Calc.cap(L(t.label))
         secs[ROW_TRIP] = t.rem
     end
     if cheap ~= nil then
@@ -429,7 +447,7 @@ local function rec_data(v: View): Recommended
 
     local left, walk_s, exact = walk_all(v)
     if left ~= nil then
-        secs[ROW.WALK], subs[ROW.WALK] = walk_s, (if exact then "" else "About ") .. Calc.fmt_dist(left)
+        secs[ROW.WALK], subs[ROW.WALK] = walk_s, if exact then Calc.fmt_dist(left) else L("About {1}", Calc.fmt_dist(left))
     end
 
     local d = v.drive
@@ -438,12 +456,12 @@ local function rec_data(v: View): Recommended
     for row, page in { [ROW.DRIVE] = TAB_DRIVE, [ROW.BIKE] = TAB_BIKE } do
         local s, live = drive_seconds(v, page)
         secs[row] = s
-        subs[row] = if live then "Time left" elseif s ~= nil then Calc.fmt_dist((d :: { [string]: any }).meters) else ""
+        subs[row] = if live then L("Time left") elseif s ~= nil then Calc.fmt_dist((d :: { [string]: any }).meters) else ""
     end
     local bike_s = secs[ROW.BIKE]
     if bike_s ~= nil and share ~= nil then
         secs[ROW.BIKE] = bike_s + Calc.walk_seconds(share.meters * v.transit.WALK_DETOUR, 0)
-        subs[ROW.BIKE] = Calc.cap(Calc.SHARE_NAMES[share.kind]) .. " " .. Calc.fmt_dist(share.meters) .. " away"
+        subs[ROW.BIKE] = L("{1} {2} away", Calc.cap(L(Calc.SHARE_NAMES[share.kind])), Calc.fmt_dist(share.meters))
     end
 
     local riding = driving and (d :: { [string]: any }).mode == "bike"
@@ -642,15 +660,43 @@ local function cstr(s: string): buffer
     return b
 end
 
-function Ui.notice(text: string)
+function Ui.notice(say: () -> string)
+    local text, en = say(), Lang.english(say)
     if not ui_ready() then
-        log("notice not shown: " .. text)
+        log("notice not shown: " .. en)
         return
     end
     local name = cstr(app_name)
     local ok = pcall(call, NOTIFY, "u32,buf,buf,buf,u32,u64,u32->u32", 0, name, name, cstr(text), NOTIFY_SMS,
         app_icon() or 0, NOTICE_SECONDS * 1000)
-    log((if ok then "notice shown: " else "notice failed: ") .. text)
+    log((if ok then "notice shown: " else "notice failed: ") .. en)
+end
+
+local language_at = 0.0
+
+function Ui.language_due(): boolean
+    return preloaded and now() >= language_at
+end
+
+function Ui.language(app_open: boolean)
+    language_at = now() + LANGUAGE_POLL
+    local want = Lang.from_game(call("LOCALIZATION::GET_CURRENT_LANGUAGE", "->u32"))
+    if want == Lang.tag() then
+        return
+    end
+    if want ~= "en" and not Draw.need_text(Lang.chars(want)) then
+        if Lang.tag() ~= "en" then
+            Lang.set("en")
+            log("language: en until the letters for " .. want .. " are ready")
+        end
+        if not app_open then
+            Draw.begin_frame(LANGUAGE_POLL)
+            Draw.end_frame()
+        end
+        return
+    end
+    Lang.set(want)
+    log("language: " .. want)
 end
 
 local h_trip: any = nil
@@ -669,9 +715,9 @@ function Ui.hints(v: View, app_open: boolean, routed: boolean, veh: boolean)
 
     local r = v.ride
     if r ~= nil then
-        local text = if r.inside then ride_text(r) else nil
+        local text = if r.inside then Lang.english(function() return ride_text(r) end) else nil
         if text ~= nil and text ~= h_ride then
-            Ui.notice("Take this elevator " .. text .. ".")
+            Ui.notice(function() return L("Take this elevator {1}.", ride_text(r)) end)
         end
         h_ride = text
     end
@@ -684,9 +730,9 @@ function Ui.hints(v: View, app_open: boolean, routed: boolean, veh: boolean)
         local here = waiting and t.at_stop == true
         if app_open then
         elseif here and not h_here then
-            Ui.notice(Calc.cap(t.label) .. " is here. Get on.")
+            Ui.notice(function() return L("{1} is here. Get on.", Calc.cap(L(t.label))) end)
         elseif waiting and h_phase ~= "wait" and not here and t.bus ~= nil then
-            Ui.notice("Next " .. t.kind.vehicle .. " in " .. game_time(t.bus) .. ". Details in the app.")
+            Ui.notice(function() return L("Next {1} in {2}. Details in the app.", L(t.kind.vehicle), game_time(t.bus)) end)
         end
         h_phase, h_here = t.phase, here
     end
@@ -694,7 +740,7 @@ function Ui.hints(v: View, app_open: boolean, routed: boolean, veh: boolean)
     local f = v.fetch
     if f ~= nil and f.near and f ~= h_near and not app_open then
         h_near = f
-        Ui.notice(here_text(f.kind))
+        Ui.notice(function() return here_text(f.kind) end)
     end
 
     if v.has_waypoint and not h_had_wp then
@@ -706,7 +752,23 @@ function Ui.hints(v: View, app_open: boolean, routed: boolean, veh: boolean)
     end
     if v.has_waypoint and not routed and clock - h_wp_since >= HINT_WAYPOINT_AFTER and clock >= h_wp_next then
         h_wp_next = clock + HINT_WAYPOINT_AGAIN
-        Ui.notice("You can open Leonida Maps for directions to your waypoint.")
+        Ui.notice(function() return L("You can open Leonida Maps for directions to your waypoint.") end)
+    end
+end
+
+local function round_rect(x: number, y: number, w: number, h: number, r: number, c: { number })
+    local by_r = Atlas.rounds[w]
+    local uv = if by_r ~= nil then by_r[r] else nil
+    if shapes == nil or uv == nil or h < 2 * r then
+        Draw.round_rect(x, y, w, h, r, c)
+    elseif h == 2 * r then
+        Draw.image(shapes, x, y, w, h, c, uv)
+    else
+        local u1, v1, u2, v2 = uv[1], uv[2], uv[3], uv[4]
+        local half = (v1 + v2) / 2
+        Draw.image(shapes, x, y, w, r, c, { u1, v1, u2, half })
+        Draw.rect(x, y + r, w, h - 2 * r, c)
+        Draw.image(shapes, x, y + h - r, w, r, c, { u1, half, u2, v2 })
     end
 end
 
@@ -719,88 +781,15 @@ end
 
 local function draw_button(W: number, y: number, text: string, sel: boolean)
     local bg, fg = tone(sel)
-    Draw.round_rect(32, y, W - 64, 72, 36, bg)
+    round_rect(32, y, W - 64, 72, 36, bg)
     Draw.text(text, W / 2, y + 20, { size = 26, color = fg, bold = sel, align = "center" })
 end
 
--- Draw.line is not used: the game rotates sprites the other way round, and in 0..1 coordinates, which
--- stretches them on this tall canvas.
-local function draw_line(x1: number, y1: number, x2: number, y2: number, thick: number, c: { number })
-    if x1 == x2 or y1 == y2 then
-        Draw.line(x1, y1, x2, y2, thick, c)
-        return
-    end
-    local k = 1080 / Draw.width()
-    local dx, dy = x2 - x1, y2 - y1
-    local w = math.sqrt((k * dx) ^ 2 + dy ^ 2) / k
-    local h = math.sqrt(dx ^ 2 + dy ^ 2) * thick / w
-    Draw.rect((x1 + x2 - w) / 2, (y1 + y2 - h) / 2, w, h, c, -math.deg(math.atan2(dy, k * dx)))
-end
-
-local function draw_tab_icon(i: number, mid: number, y: number, c: { number }, bg: { number })
-    if i == TAB_PICKS then
-        Draw.shape("tri_down", mid - 14, y + 10.5, 28, 22.4, c)
-        Draw.shape("tri_down", mid - 14, y - 2.9, 28, 22.4, c, 180)
-    elseif i == TAB_DRIVE then
-        Draw.rect(mid - 9, y + 5, 18, 9, c)
-        Draw.rect(mid - 16, y + 12, 32, 11, c)
-        Draw.shape("circle", mid - 13, y + 19, 10, 10, c)
-        Draw.shape("circle", mid + 3, y + 19, 10, 10, c)
-    elseif i == TAB_TRANSIT then
-        Draw.rect(mid - 12, y + 1, 24, 25, c)
-        Draw.rect(mid - 9, y + 5, 18, 9, bg)
-        Draw.shape("circle", mid - 8, y + 18, 5, 5, bg)
-        Draw.shape("circle", mid + 3, y + 18, 5, 5, bg)
-        Draw.rect(mid - 11, y + 26, 5, 4, c)
-        Draw.rect(mid + 6, y + 26, 5, 4, c)
-    elseif i == TAB_WALK then
-        Draw.shape("circle", mid - 2, y, 8, 8, c)
-        draw_line(mid + 2, y + 10, mid, y + 20, 4, c)
-        draw_line(mid, y + 20, mid - 6, y + 30, 4, c)
-        draw_line(mid, y + 20, mid + 6, y + 30, 4, c)
-        draw_line(mid + 1, y + 12, mid - 7, y + 18, 3, c)
-        draw_line(mid + 1, y + 12, mid + 8, y + 17, 3, c)
-    else
-        Draw.shape("ring", mid - 17, y + 14, 15, 15, c)
-        Draw.shape("ring", mid + 2, y + 14, 15, 15, c)
-        draw_line(mid - 10, y + 21, mid - 2, y + 11, 3, c)
-        draw_line(mid - 2, y + 11, mid + 9, y + 21, 3, c)
-        draw_line(mid - 4, y + 11, mid + 6, y + 11, 3, c)
-    end
-end
-
-local function draw_vehicle_icon(kind_id: string, mid: number, y: number, c: { number }, bg: { number })
-    if kind_id == "coach" then
-        Draw.rect(mid - 18, y + 4, 36, 20, c)
-        Draw.rect(mid - 15, y + 8, 8, 7, bg)
-        Draw.rect(mid - 5, y + 8, 8, 7, bg)
-        Draw.rect(mid + 5, y + 8, 13, 7, bg)
-        Draw.shape("circle", mid - 13, y + 19, 10, 10, c)
-        Draw.shape("circle", mid + 4, y + 19, 10, 10, c)
-        return
-    elseif kind_id ~= "rail" then
-        draw_tab_icon(TAB_TRANSIT, mid, y, c, bg)
-        return
-    end
-    draw_line(mid - 7, y - 5, mid, y + 1, 2, c)
-    draw_line(mid + 7, y - 5, mid, y + 1, 2, c)
-    Draw.rect(mid - 9, y - 6, 18, 2, c)
-    Draw.rect(mid - 12, y + 1, 24, 24, c)
-    Draw.rect(mid - 9, y + 5, 18, 9, bg)
-    Draw.shape("circle", mid - 8, y + 17, 5, 5, bg)
-    Draw.shape("circle", mid + 3, y + 17, 5, 5, bg)
-    Draw.rect(mid - 16, y + 28, 32, 3, c)
-end
-
-local function draw_leg_icon(id: string, mid: number, y: number, c: { number }, bg: { number })
-    if id == "walk" then
-        draw_tab_icon(TAB_WALK, mid, y, c, bg)
-    elseif id == "bike" then
-        draw_tab_icon(TAB_BIKE, mid, y, c, bg)
-    elseif id == "car" then
-        draw_tab_icon(TAB_DRIVE, mid, y, c, bg)
-    else
-        draw_vehicle_icon(id, mid, y, c, bg)
+-- Icons are drawn once into shapes.png, so each costs one sprite; a frame is limited to 360.
+local function draw_icon(name: string, mid: number, y: number, c: { number })
+    if shapes ~= nil then
+        local box = Atlas.icon_box
+        Draw.image(shapes, mid + box[1], y + box[2], box[3], box[4], c, Atlas.icons[name])
     end
 end
 
@@ -812,11 +801,11 @@ local function draw_tab_bar(W: number)
         local sel = i == tab
         local bg = if sel then C.accent_soft else C.bg
         if sel then
-            Draw.round_rect(x + 4, 978, tw - 8, 86, 20, bg)
+            round_rect(x + 4, 978, tw - 8, 86, 20, bg)
         end
         local c = if sel then C.accent else C.muted
-        draw_tab_icon(i, x + tw / 2, 990, c, bg)
-        Draw.text(name, x + tw / 2, 1030, { size = 20, color = c, bold = sel, align = "center" })
+        draw_icon(TAB_ICONS[i], x + tw / 2, 990, c)
+        Draw.text(L(name), x + tw / 2, 1030, { size = 20, color = c, bold = sel, align = "center" })
     end
 end
 
@@ -825,8 +814,8 @@ local function draw_hints(y: number, items: { { string } })
     local x = 40
     for _, it in items do
         local key = if pad then it[1] else it[2]
-        local w = Draw.text(key, x, y, { size = 20, color = C.text, bold = true })
-        local w2 = Draw.text(it[3], x + w + 8, y, { size = 20, color = C.muted })
+        local w = Draw.text(L(key), x, y, { size = 20, color = C.text, bold = true })
+        local w2 = Draw.text(L(it[3]), x + w + 8, y, { size = 20, color = C.muted })
         x += w + 8 + w2 + 28
     end
 end
@@ -849,32 +838,32 @@ local function draw_nearby(W: number, v: View)
     end
     local kind = T.lines[T.stops[st].serves[1].line].kind
     local y = 400
-    Draw.text("Near you", 40, y, { size = 22, color = C.muted })
+    Draw.text(L("Near you"), 40, y, { size = 22, color = C.muted })
     local n = math.min(#nearby_arr, 3)
-    Draw.round_rect(32, y + 36, W - 64, 84 + math.max(n, 1) * 48, 28, C.card)
-    draw_vehicle_icon(kind.id, 70, y + 56, C.accent, C.card)
-    Draw.text(v.stop_label(st), 104, y + 54, { size = 28, color = C.text, bold = true, max_width = W - 168 })
+    round_rect(32, y + 36, W - 64, 84 + math.max(n, 1) * 48, 28, C.card)
+    draw_icon(kind.id, 70, y + 56, C.accent)
+    Draw.text(stop_name(v, st), 104, y + 54, { size = 28, color = C.text, bold = true, max_width = W - 168 })
     if n == 0 then
-        Draw.text(if v.transit_live then "No " .. kind.vehicle .. " on the way." else "Getting live times...",
+        Draw.text(if v.transit_live then L("No {1} on the way.", L(kind.vehicle)) else L("Getting live times..."),
             64, y + 114, { size = 24, color = C.muted })
         return
     end
     for k = 1, n do
         local a = nearby_arr[k]
         local ry = y + 110 + (k - 1) * 48
-        Draw.text(T.lines[a.line].name, 64, ry, { size = 24, color = C.text, max_width = W - 300 })
-        Draw.text(if a.at_stop then "Now" else game_time(a.eta_s), W - 64, ry,
+        Draw.text(L(T.lines[a.line].name), 64, ry, { size = 24, color = C.text, max_width = W - 300 })
+        Draw.text(if a.at_stop then L("Now") else game_time(a.eta_s), W - 64, ry,
             { size = 24, color = if a.at_stop then C.accent else C.text, bold = true, align = "right" })
     end
 end
 
 local function draw_home(W: number, v: View)
     Draw.text("Leonida Maps", 40, 120, { size = 52, color = C.text, bold = true })
-    Draw.round_rect(32, 210, W - 64, 96, 48, C.card)
+    round_rect(32, 210, W - 64, 96, 48, C.card)
     Draw.shape("circle", 64, 244, 28, 28, C.pin)
-    Draw.text("Where to?", 116, 240, { size = 30, color = C.text, bold = true })
+    Draw.text(L("Where to?"), 116, 240, { size = 30, color = C.text, bold = true })
     if v.since_arrived < ARRIVED_SHOW then
-        Draw.text("You have arrived.", 40, 334, { size = 26, color = C.accent, bold = true })
+        Draw.text(L("You have arrived."), 40, 334, { size = 26, color = C.accent, bold = true })
     end
     draw_nearby(W, v)
     draw_hints(1000, { { "A", "Enter", "Choose on map" }, { "B", "Backspace", "Close" } })
@@ -883,10 +872,10 @@ end
 local function draw_dest_bar(W: number, v: View)
     local sel = selected == 1
     local bg, fg, mg = tone(sel)
-    Draw.round_rect(32, 96, W - 64, 96, 48, bg)
+    round_rect(32, 96, W - 64, 96, 48, bg)
     Draw.shape("circle", 60, 130, 28, 28, if sel then C.white else C.pin)
-    Draw.text(v.dest_name or "Dropped pin", 108, 110, { size = 28, color = fg, bold = true, max_width = W - 172 })
-    Draw.text(if sel then "Change" else "Destination", 108, 148, { size = 22, color = mg })
+    Draw.text(L(v.dest_name or "Dropped pin"), 108, 110, { size = 28, color = fg, bold = true, max_width = W - 172 })
+    Draw.text(L(if sel then "Change" else "Destination"), 108, 148, { size = 22, color = mg })
 end
 
 local function draw_note(W: number, y: number, text: string, c: { number }?): number
@@ -897,12 +886,12 @@ end
 
 local function draw_info_card(W: number, meters: number?, sec: number?, live: boolean): number
     local rows = {
-        { "Distance", if meters ~= nil then Calc.fmt_dist(meters) else "--" },
-        { if live then "Time left" else "Time", if sec ~= nil then game_time(sec) else "--" },
-        { "Arrive", if sec ~= nil then arrive_at(sec) else "--" },
+        { L("Distance"), if meters ~= nil then Calc.fmt_dist(meters) else "--" },
+        { L(if live then "Time left" else "Time"), if sec ~= nil then game_time(sec) else "--" },
+        { L("Arrive"), if sec ~= nil then arrive_at(sec) else "--" },
     }
     local h = 30 + #rows * 60
-    Draw.round_rect(32, 300, W - 64, h, 28, C.card)
+    round_rect(32, 300, W - 64, h, 28, C.card)
     for i, r in rows do
         local y = 324 + (i - 1) * 60
         Draw.text(r[1], 64, y + 4, { size = 24, color = C.muted })
@@ -912,15 +901,15 @@ local function draw_info_card(W: number, meters: number?, sec: number?, live: bo
 end
 
 local function draw_fetch(W: number, y: number, v: View, f: { [string]: any }): number
-    local name = Calc.SHARE_NAMES[f.kind]
+    local name = L(Calc.SHARE_NAMES[f.kind])
     if f.near then
         return draw_note(W, y, here_text(f.kind))
     elseif v.walk_state == "failed" then
-        return draw_note(W, y, "No walking route to the " .. name .. ".", C.pin)
+        return draw_note(W, y, L("No walking route to the {1}.", name), C.pin)
     elseif v.walk_state == "ready" and v.left ~= nil then
-        return draw_note(W, y, "Follow the red line to the " .. name .. ": " .. Calc.fmt_dist(v.left :: number) .. ".")
+        return draw_note(W, y, L("Follow the red line to the {1}: {2}.", name, Calc.fmt_dist(v.left :: number)))
     end
-    return draw_note(W, y, "Finding a way to the " .. name .. "...")
+    return draw_note(W, y, L("Finding a way to the {1}...", name))
 end
 
 local function draw_drive(W: number, v: View, page: number)
@@ -934,32 +923,32 @@ local function draw_drive(W: number, v: View, page: number)
     if fetch ~= nil then
         y = draw_fetch(W, y, v, fetch)
     elseif t ~= nil and on_transit(v) and going(t) == "ride" and by_car(v, t) ~= bike then
-        y = draw_note(W, y, "You are " .. (if bike then "riding" else "driving") .. " to the " .. t.to_word .. ".")
-        y = draw_note(W, y, if bike then "To ride all the way instead, choose Bike on the Picks tab."
-            else "To drive all the way instead, choose Drive on the Picks tab.")
+        y = draw_note(W, y, L(if bike then "You are riding to the {1}." else "You are driving to the {1}.", L(t.to_word)))
+        y = draw_note(W, y, L(if bike then "To ride all the way instead, choose Bike on the Picks tab."
+            else "To drive all the way instead, choose Drive on the Picks tab."))
     elseif st == "planning" or st == "none" then
-        y = draw_note(W, y, "Finding a road route...")
+        y = draw_note(W, y, L("Finding a road route..."))
     elseif st == "failed" then
-        y = draw_note(W, y, "No road route found to your destination.", C.pin)
+        y = draw_note(W, y, L("No road route found to your destination."), C.pin)
     elseif live then
-        y = draw_note(W, y, "Follow the route the game shows on the map.")
+        y = draw_note(W, y, L("Follow the route the game shows on the map."))
     elseif aboard_text(v) ~= nil then
         y = draw_note(W, y, aboard_text(v) :: string)
     else
-        y = draw_note(W, y, if bike then "Get on a bike: the game shows the route on the map."
-            else "Get in a vehicle: the game shows the route on the map.")
+        y = draw_note(W, y, L(if bike then "Get on a bike: the game shows the route on the map."
+            else "Get in a vehicle: the game shows the route on the map."))
     end
     if bike then
         local sh = share_offer(v)
         if sh ~= nil then
             if not sh.paid then
-                draw_note(W, y, "Rental: $" .. v.transit.RENT[sh.kind], C.muted)
+                draw_note(W, y, L("Rental: ${1}", v.transit.RENT[sh.kind]), C.muted)
             end
-            draw_button(W, 738, "Go to " .. Calc.SHARE_NAMES[sh.kind] .. " · " .. Calc.fmt_dist(sh.meters), selected == 2)
+            draw_button(W, 738, L("Go to {1} · {2}", L(Calc.SHARE_NAMES[sh.kind]), Calc.fmt_dist(sh.meters)), selected == 2)
         elseif fetch == nil and on_foot(v) then
             local spot = if v.drive ~= nil then v.drive.spot else nil
-            draw_note(W, y, if spot ~= nil then "Nearest " .. Calc.SHARE_NAMES[spot.kind] .. " spot: "
-                .. Calc.fmt_dist(spot.meters) else "No shared bike or scooter nearby.", C.muted)
+            draw_note(W, y, if spot ~= nil then L("Nearest {1} spot: {2}", L(Calc.SHARE_NAMES[spot.kind]),
+                Calc.fmt_dist(spot.meters)) else L("No shared bike or scooter nearby."), C.muted)
         end
     end
 end
@@ -973,33 +962,33 @@ local function draw_walk(W: number, v: View)
     if note ~= nil then
         y = draw_note(W, y, note)
     elseif on_transit(v) or v.fetch ~= nil then
-        draw_note(W, y, "To walk instead, choose Walk on the Picks tab.")
+        draw_note(W, y, L("To walk instead, choose Walk on the Picks tab."))
         return
     elseif st == "planning" then
-        y = draw_note(W, y, "Finding a walking route...")
+        y = draw_note(W, y, L("Finding a walking route..."))
     elseif st == "failed" then
-        y = draw_note(W, y, "No walking route found from here.", C.pin)
+        y = draw_note(W, y, L("No walking route found from here."), C.pin)
     else
         if v.walk_started then
-            y = draw_note(W, y, "Follow the red line on the map.")
+            y = draw_note(W, y, L("Follow the red line on the map."))
         else
-            y = draw_note(W, y, "To walk there, choose Walk on the Picks tab.")
+            y = draw_note(W, y, L("To walk there, choose Walk on the Picks tab."))
         end
         if v.route_kind == "road" then
-            y = draw_note(W, y, "No sidewalks here: the route follows the road.", C.pin)
+            y = draw_note(W, y, L("No sidewalks here: the route follows the road."), C.pin)
         elseif v.route_kind == "hybrid" then
-            y = draw_note(W, y, "The far part follows roads until you get closer.")
+            y = draw_note(W, y, L("The far part follows roads until you get closer."))
         elseif v.route_short > 5 then
-            y = draw_note(W, y, "No path reaches the pin: the route ends " .. Calc.fmt_dist(v.route_short) .. " short.", C.pin)
+            y = draw_note(W, y, L("No path reaches the pin: the route ends {1} short.", Calc.fmt_dist(v.route_short)), C.pin)
         end
         local r = v.ride
         if r ~= nil then
-            y = draw_note(W, y, (if r.of > 1 then "Elevator " .. r.n .. " of " .. r.of .. ": take it "
-                else "Take the elevator ") .. ride_text(r) .. ".")
+            y = draw_note(W, y, if r.of > 1 then L("Elevator {1} of {2}: take it {3}.", r.n, r.of, ride_text(r))
+                else L("Take the elevator {1}.", ride_text(r)))
         end
     end
     if left ~= nil and not exact then
-        draw_note(W, y, "Estimated: the real route may be longer.", C.muted)
+        draw_note(W, y, L("Estimated: the real route may be longer."), C.muted)
     end
 end
 
@@ -1012,14 +1001,14 @@ local function draw_recommended(W: number, v: View)
         local bg, fg, mg = tone(sel, C.bg)
         local hl = if sel then C.white else C.accent
         if sel then
-            Draw.round_rect(24, y + (100 - pitch) // 3 - 4, W - 48, pitch - 4, 28, bg)
+            round_rect(24, y + (100 - pitch) // 3 - 4, W - 48, pitch - 4, 28, bg)
         elseif n > 1 and selected ~= n then
             Draw.rect(32, y + (100 - pitch) // 3 - 2, W - 64, 2, C.line)
         end
-        draw_tab_icon(row_tab(row), 64, y + 30, hl, bg)
-        Draw.text(b.titles[row], 104, y + 18, { size = 28, color = fg, bold = true })
+        draw_icon(TAB_ICONS[row_tab(row)], 64, y + 30, hl)
+        Draw.text(L(b.titles[row]), 104, y + 18, { size = 28, color = fg, bold = true })
         local tag = if row == b.fastest then (if n == 1 then "Pick · Fastest" else "Fastest") elseif n == 1 then "Pick" else nil
-        local tw = if tag ~= nil then Draw.text(tag, 104, y + 56, { size = 20, color = hl, bold = true }) + 16 else 0
+        local tw = if tag ~= nil then Draw.text(L(tag), 104, y + 56, { size = 20, color = hl, bold = true }) + 16 else 0
         local s = b.secs[row]
         Draw.text(if s ~= nil then game_time(s) else "--", W - 40, y + 16, { size = 28, color = if s ~= nil then fg else mg,
             bold = s ~= nil, align = "right" })
@@ -1032,12 +1021,12 @@ end
 local function draw_bus_option(W: number, y: number, op: any, sel: boolean, v: View): number
     local bg, fg, mg = tone(sel)
     local h = if sel then 136 else 104
-    Draw.round_rect(32, y, W - 64, h, 28, bg)
+    round_rect(32, y, W - 64, h, 28, bg)
     local car = op.bike ~= nil and op.bike.kind == "car"
     local n = 0
     local function icon(id: string)
         local mid = 70 + n * 56
-        draw_leg_icon(id, mid, y + 18, fg, bg)
+        draw_icon(id, mid, y + 18, fg)
         if n > 0 then
             Draw.shape("chevron_right", mid - 38, y + 23, 20, 20, mg)
         end
@@ -1057,7 +1046,7 @@ local function draw_bus_option(W: number, y: number, op: any, sel: boolean, v: V
     local transfer = #op.legs > 1
     if not transfer then
         local x = 44 + n * 56
-        Draw.text(op.legs[1].name, x, y + 16, { size = 30, color = fg, bold = true, max_width = W - 60 - tw - 24 - x })
+        Draw.text(L(op.legs[1].name), x, y + 16, { size = 30, color = fg, bold = true, max_width = W - 60 - tw - 24 - x })
     end
     local at, walk, bike, wait, ride = 0.0, 0.0, 0.0, 0.0, 0.0
     local function part(s: number): number
@@ -1075,13 +1064,14 @@ local function draw_bus_option(W: number, y: number, op: any, sel: boolean, v: V
     if op.bike2 ~= nil then
         bike += part(op.bike2_s)
     end
-    Draw.text(string.format("$%d · Walk %d%s · wait %d · ride %dm", op.fare, math.round(walk),
-        if op.bike ~= nil or op.bike2 ~= nil then string.format(" · %s %d", if car then "drive" else "bike", math.round(bike)) else "", math.round(wait), math.round(ride)), 60, y + 62, { size = 22, color = mg })
+    local by = if op.bike ~= nil or op.bike2 ~= nil then L(if car then " · drive {1}" else " · bike {1}", math.round(bike)) else ""
+    Draw.text(L("${1} · Walk {2}{3} · wait {4} · ride {5}m", op.fare, math.round(walk), by, math.round(wait), math.round(ride)),
+        60, y + 62, { size = 22, color = mg })
     if not sel then
         return h
     end
-    local arrive = "Arrive " .. arrive_at(op.total_s)
-    arrive ..= " · " .. (if transfer then op.legs[1].name .. " " else "") .. "from " .. v.stop_label(op.board)
+    local arrive = if transfer then L("Arrive {1} · {2} from {3}", arrive_at(op.total_s), L(op.legs[1].name), stop_name(v, op.board))
+        else L("Arrive {1} · from {2}", arrive_at(op.total_s), stop_name(v, op.board))
     Draw.text(arrive, 60, y + 96, { size = 22, color = mg, max_width = W - 120 })
     return h
 end
@@ -1094,7 +1084,7 @@ local function towards(t: { [string]: any }, v: View): string?
         s = (s + 1) % n
         local st = l.seg_stop[s + 1]
         if st > 0 then
-            return v.stop_label(st)
+            return stop_name(v, st)
         end
     end
     return nil
@@ -1111,25 +1101,25 @@ local function trip_steps(t: { [string]: any }, v: View): { { [string]: any } }
         local car = by_car(v, t)
         if by == "fetch" then
             local b = v.fetch or (if final and not t.out_on then t.bike2 else t.bike)
-            table.insert(steps, { icon = "walk", text = "Walk to the " .. Calc.SHARE_NAMES[b.kind], s = 0, now = true, done = false })
+            table.insert(steps, { icon = "walk", text = L("Walk to the {1}", L(Calc.SHARE_NAMES[b.kind])), s = 0, now = true, done = false })
         end
-        table.insert(steps, { icon = if car then "car" else "bike", text = (if car then "Drive to " else "Ride to ") .. to, s = s, now = by == "ride", done = false })
+        table.insert(steps, { icon = if car then "car" else "bike", text = L((if car then "Drive to " else "Ride to ") .. to), s = s, now = by == "ride", done = false })
     end
     for i, leg in legs do
         local has_walk = leg.walk_m > 0 or leg.bike_s > 0 or (i == cur and by == "ride")
         if i == cur and (by == "fetch" or by == "ride") then
             riding("the " .. leg.kind.stop_word, leg.bike_s)
         elseif has_walk then
-            local change = if leg.kind.id == "rail" then "Change to the next station" else "Change to the " .. leg.kind.stop_word
-            table.insert(steps, { icon = "walk", text = if i > 1 then change else "Walk to the " .. leg.kind.stop_word,
+            local change = if leg.kind.id == "rail" then "Change to the next station" else "Change to the {1}"
+            table.insert(steps, { icon = "walk", text = L(if i > 1 then change else "Walk to the {1}", L(leg.kind.stop_word)),
                 s = Calc.walk_seconds(leg.walk_m, leg.lift_s), now = i == cur and walking, done = i < cur or (i == cur and not walking) })
         end
         local now_here = i == cur and not (walking and has_walk)
-        local text = leg.name
+        local text = L(leg.name)
         if now_here and t.phase == "wait" then
-            text = (if t.at_stop then "Get on " else "Wait for ") .. leg.label
+            text = L(if t.at_stop then "Get on {1}" else "Wait for {1}", L(leg.label))
         elseif now_here and t.phase == "ride" then
-            text = "On " .. leg.label
+            text = L("On {1}", L(leg.label))
         end
         table.insert(steps, { icon = leg.kind.id, text = text, s = leg.wait_s + leg.ride_s, now = now_here,
             done = i < cur })
@@ -1137,10 +1127,10 @@ local function trip_steps(t: { [string]: any }, v: View): { { [string]: any } }
     if final and (by == "fetch" or by == "ride") then
         riding("destination", t.bike2_s)
     elseif not final and t.bike2 ~= nil then
-        table.insert(steps, { icon = "bike", text = Calc.cap(Calc.SHARE_NAMES[t.bike2.kind]) .. " to destination",
+        table.insert(steps, { icon = "bike", text = L("{1} to destination", Calc.cap(L(Calc.SHARE_NAMES[t.bike2.kind]))),
             s = Calc.walk_seconds(t.walk2_m, 0) + t.bike2_s, now = false, done = false })
     else
-        table.insert(steps, { icon = "walk", text = "Walk to destination", s = Calc.walk_seconds(t.walk2_m, 0),
+        table.insert(steps, { icon = "walk", text = L("Walk to destination"), s = Calc.walk_seconds(t.walk2_m, 0),
             now = final, done = false })
     end
     local tail = 0.0
@@ -1161,30 +1151,31 @@ local function step_details(t: { [string]: any }, v: View): { { string } }
         local line = if v.drive ~= nil then v.drive.ride else nil
         left = if line ~= nil then line.meters else nil
     end
-    local distance = if by == "ride" and final_walk(t) then { "Time left", if t.rem ~= nil then game_time(t.rem) else "--" }
-        else { "Distance", if left ~= nil then Calc.fmt_dist(left) else "--" }
-    local bus_txt = if t.at_stop then "At the stop" elseif bus ~= nil then "in " .. game_time(bus) else "--"
+    local distance = if by == "ride" and final_walk(t) then { L("Time left"), if t.rem ~= nil then game_time(t.rem) else "--" }
+        else { L("Distance"), if left ~= nil then Calc.fmt_dist(left) else "--" }
+    local bus_txt = if t.at_stop then L("At the stop") elseif bus ~= nil then L("in {1}", game_time(bus)) else "--"
+    local next_txt = L("Next {1}", L(t.kind.vehicle))
     if t.phase == "to_dest" then
         local nxt = if final_walk(t) then nil else t.legs[t.leg + 1]
         if nxt ~= nil then
-            table.insert(rows, { nxt.kind.stop_title, v.stop_label(nxt.board) })
+            table.insert(rows, { L(nxt.kind.stop_title), stop_name(v, nxt.board) })
         end
         table.insert(rows, distance)
     elseif t.phase == "ride" then
-        table.insert(rows, { "Get off at", if t.missed then "The next stop" else v.stop_label(t.alight) })
+        table.insert(rows, { L("Get off at"), if t.missed then L("The next stop") else stop_name(v, t.alight) })
         if not t.missed then
-            table.insert(rows, { "Stops left", tostring(t.stops_left or t.nstops) })
+            table.insert(rows, { L("Stops left"), tostring(t.stops_left or t.nstops) })
         end
     elseif by == "fetch" then
         table.insert(rows, distance)
     elseif t.phase == "to_stop" then
-        table.insert(rows, { t.kind.stop_title, v.stop_label(t.board) })
-        table.insert(rows, { "Next " .. t.kind.vehicle, bus_txt })
+        table.insert(rows, { L(t.kind.stop_title), stop_name(v, t.board) })
+        table.insert(rows, { next_txt, bus_txt })
     else
-        table.insert(rows, { "Next " .. t.kind.vehicle, bus_txt })
+        table.insert(rows, { next_txt, bus_txt })
         local dir = towards(t, v)
         if dir ~= nil then
-            table.insert(rows, { "Towards", dir })
+            table.insert(rows, { L("Towards"), dir })
         end
     end
     return rows
@@ -1192,16 +1183,16 @@ end
 
 local function draw_trip(W: number, t: { [string]: any }, v: View)
     if t.rem ~= nil then
-        Draw.text("Arrive " .. arrive_at(t.rem), W - 40, 238,
+        Draw.text(L("Arrive {1}", arrive_at(t.rem)), W - 40, 238,
             { size = 26, color = C.text, bold = true, align = "right" })
     end
     local steps, rows = trip_steps(t, v), step_details(t, v)
     local h = 28 + #steps * 44 + #rows * 34
-    Draw.round_rect(32, 290, W - 64, h, 28, C.card)
+    round_rect(32, 290, W - 64, h, 28, C.card)
     local y = 306
     for _, s in steps do
         local c = if s.now then C.accent elseif s.done then C.muted else C.text
-        draw_leg_icon(s.icon, 70, y + 2, c, C.card)
+        draw_icon(s.icon, 70, y + 2, c)
         local right = W - 64
         if not s.now and not s.done then
             right -= Draw.text(Calc.fmt_game_time(s.min), right, y + 6, { size = 22, color = C.muted, align = "right" }) + 16
@@ -1219,18 +1210,18 @@ local function draw_trip(W: number, t: { [string]: any }, v: View)
     end
     y = 290 + h + 16
     if t.phase == "ride" and t.missed then
-        draw_note(W, y, "You missed your stop. Get off next.", C.pin)
+        draw_note(W, y, L("You missed your stop. Get off next."), C.pin)
     elseif not v.transit_live and not final_walk(t) then
-        draw_note(W, y, "Estimated times.", C.muted)
+        draw_note(W, y, L("Estimated times."), C.muted)
     elseif going(t) == "ride" and final_walk(t) then
-        draw_note(W, y, "Follow the route the game shows on the map.")
+        draw_note(W, y, L("Follow the route the game shows on the map."))
     elseif going(t) == "ride" then
-        draw_note(W, y, if by_car(v, t) then "Drive along the line, then park." else "Ride along the line, then get off.")
+        draw_note(W, y, L(if by_car(v, t) then "Drive along the line, then park." else "Ride along the line, then get off."))
     elseif t.phase == "to_stop" or t.phase == "to_dest" then
-        draw_note(W, y, "Follow the red line on the map.")
+        draw_note(W, y, L("Follow the red line on the map."))
     elseif t.phase == "ride" then
-        draw_note(W, y, if t.kind.game_line or t.leg < #t.legs then "We'll tell you when to get off."
-            else "Get off where the green line ends.")
+        draw_note(W, y, L(if t.kind.game_line or t.leg < #t.legs then "We'll tell you when to get off."
+            else "Get off where the green line ends."))
     end
 end
 
@@ -1242,7 +1233,7 @@ local function draw_transit(W: number, v: View)
     end
     local opts = v.transit_opts
     if #opts == 0 then
-        draw_note(W, 300, "No bus or train is better than walking for this trip.", C.muted)
+        draw_note(W, 300, L("No bus or train is better than walking for this trip."), C.muted)
         return
     end
     local y = 290
@@ -1251,13 +1242,13 @@ local function draw_transit(W: number, v: View)
     end
     y += 8
     if not opts[1].live then
-        draw_note(W, y, "Estimated waits.", C.muted)
+        draw_note(W, y, L("Estimated waits."), C.muted)
     end
 end
 
 local function draw_route_page(W: number, v: View)
     draw_dest_bar(W, v)
-    Draw.text(TAB_TITLES[tab], 40, 226, { size = 40, color = C.text, bold = true })
+    Draw.text(L(TAB_TITLES[tab]), 40, 226, { size = 40, color = C.text, bold = true })
     if tab == TAB_WALK then
         draw_walk(W, v)
     elseif tab == TAB_PICKS then
@@ -1267,7 +1258,7 @@ local function draw_route_page(W: number, v: View)
     else
         draw_drive(W, v, tab)
     end
-    draw_button(W, 826, "End route", selected == route_items(v))
+    draw_button(W, 826, L("End route"), selected == route_items(v))
     if tab ~= TAB_TRANSIT and not (tab == TAB_PICKS and #rec_data(v).order > 5) then
         draw_hints(926, { { "LB/RB", "Left/Right", "Mode" }, { "A", "Enter", "Select" }, { "B", "Backspace", "Close" } })
     end

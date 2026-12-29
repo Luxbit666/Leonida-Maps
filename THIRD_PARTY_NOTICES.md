@@ -32,7 +32,8 @@ SOFTWARE.
 ## Game data
 
 The files `scripts/lib/lmaps_*_data*.luau`, `lmaps_transit_shapes.luau`, `lmaps_transit_detours.luau`,
-`lmaps_transit_spots.luau`, `lmaps_drive_spots.luau` and `lmaps_walk_stations.luau` contain positions, names and
+`lmaps_transit_spots.luau`, `lmaps_drive_spots.luau`, `lmaps_walk_stations.luau` and
+`lmaps_lang_names_*.luau` contain positions, names (including the game's own translations) and
 routes extracted or calculated from the game's files, partly through
 [vi-data](https://github.com/ragetools/vi-data). They belong to their respective owners and are not covered by the
 MIT License of this project.

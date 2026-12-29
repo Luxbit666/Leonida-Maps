@@ -7,6 +7,7 @@
 --   lmaps_dest          the destination (map waypoint) and picking one on the map
 --   lmaps_line          sends a list of points to the plugin, which draws it as a GPS line
 --   lmaps_ui            phone canvas, pages, buttons, notifications
+--   lmaps_lang          translations
 --   lmaps_calc          clock, distances, formatting, learned speeds, recommendations
 --   lmaps_walk          walking directions
 --   lmaps_transit       stops, arrival times and transit plans
@@ -19,6 +20,7 @@ local App = require("lmaps_app")
 local Dest = require("lmaps_dest")
 local Line = require("lmaps_line")
 local Calc = require("lmaps_calc")
+local Lang = require("lmaps_lang")
 local Ui = require("lmaps_ui")
 local Transit = require("lmaps_transit")
 local Trip = require("lmaps_transit_trip")
@@ -79,11 +81,11 @@ end
 local function script_now(): number
     return clock
 end
-Calc.init({ log = log })
+Calc.init({ log = log, text = Lang.t })
 local call_native = Calc.gate(N.call, log)
 Ui.init({ call = call_native, handle_valid = N.handle_valid, input = vise.input,
     app_name = App.LABEL, app_icon = App.icon, ui_ready = vise.gameui.available,
-    log = log, log_once = log_once, now = script_now, calc = Calc })
+    log = log, log_once = log_once, now = script_now, calc = Calc, lang = Lang })
 do
     local old = vise.hot.take()
     if type(old) == "table" and type(old.canvas) == "number" then
@@ -134,7 +136,7 @@ local function drive_save()
 end
 
 Trip.init({ transit = Transit, calc = Calc, call = call_native, events = vise.events, log = log, log_once = log_once,
-    now = script_now, notice = Ui.notice, draw_line = Line.draw, reached = Walk.reached,
+    now = script_now, notice = Ui.notice, text = Lang.t, draw_line = Line.draw, reached = Walk.reached,
     arrive_height = Walk.ARRIVE_HEIGHT })
 
 local view = Ui.new_view(Trip.stop_label)
@@ -399,6 +401,7 @@ local HEAVY = {
     { what = "walk route", busy = Walk.busy, frame = Walk.frame },
     { what = "drive route", busy = Drive.busy, frame = Drive.frame },
     { what = "transit plans", busy = Trip.busy, frame = Trip.frame },
+    { what = "language", busy = Ui.language_due, frame = function() Ui.language(App.is_open()) end },
 }
 local heavy_last = 0
 local function heavy_frame()

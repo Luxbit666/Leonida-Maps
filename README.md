@@ -58,6 +58,16 @@ gives you a reason to leave the car behind and see Leonida from a train window.
 - **It learns from you.** Estimates adapt to how fast you walk and drive, and are remembered between sessions.
 - **You decide.** The app suggests, but never switches your route by itself.
 
+### Languages
+
+The app follows the language of the game, and changes with it while you play. There is nothing to set.
+
+- English, French, German, Italian, Polish, Portuguese (Brazil), Russian, Spanish (Spain), Spanish (Mexico)
+- Simplified Chinese, Traditional Chinese, Japanese, Korean
+
+Stops, lines and elevator floors use the game's own translations wherever it has them, so they match the signs you see.
+The other text was translated by Claude Code. If something reads wrong in your language, please open an issue.
+
 ## How to use
 
 1. **Set a destination.** Put a waypoint on the map, or open **Leonida Maps** on the phone and select "Where to?".
@@ -71,7 +81,7 @@ You can change your mind on the Picks page at any time, or select "End route" to
 ## Requirements
 
 - GTA VI build 1.0.2.1
-- [VISE](https://github.com/letilav0/VISE) 1.0.0
+- [VISE](https://github.com/letilav0/VISE) 1.2.1
 
 Tested with the Xbox Series version of the game, started through VODKA 0.9.2. Other versions are untested.
 
@@ -126,6 +136,9 @@ the plugin with `[LGPS]`.
 
 - **The app is not on the phone.** Check that every `lmaps_*.luau` file is in `scripts/lib/` and that `icon.png` and
   `splash.png` are in `scripts/leonida_maps/`.
+- **Icons are missing in the app.** Check that `shapes.png` is in `scripts/leonida_maps/`.
+- **The app is in English, but the game is not.** Chinese, Japanese, Korean and accented letters take a moment to prepare
+  after the game starts. If the text stays English after you have changed the game language, restart the game.
 - **No lines and no live times.** The plugin is not running. Check that `lmaps_gps.asi` is in `plugins/` and restart the
   game. The log should say `[LGPS] ready`.
 - **The log says `game code differs`.** The plugin does not support your version of the game.
@@ -151,12 +164,16 @@ To report a problem, open an issue with your game and VISE versions, where you w
 - Transit plans have at most one transfer.
 - Coach rides have no green line. The line the game shows on a coach is a driving route, not the way the coach goes.
 - A rental spot farther away may turn out to be empty. The app then guides you on foot.
-- App text and elevator floor names are in English, whatever language the game uses.
+- VISE has room for a limited number of Chinese, Japanese and Korean characters, shared with other mods. After switching
+  between these languages, the app may stay in English until you restart the game.
+- Japanese and Traditional Chinese have not been checked in the game yet.
+- Chinese, Japanese, Korean and some accented letters are drawn in a different font, without bold.
 
 ## Project layout
 
 - `scripts/leonida_maps.luau`: main script, schedules the modules
-- `scripts/lib/`: modules (`lmaps_walk*`, `lmaps_transit*`, `lmaps_drive*`, `lmaps_ui`, ...) and generated data
+- `scripts/lib/`: modules (`lmaps_walk*`, `lmaps_transit*`, `lmaps_drive*`, `lmaps_ui`, ...), translations
+  (`lmaps_lang*`) and generated data
 - `plugin/`: source of `lmaps_gps.asi`
 
 ## How it was made
