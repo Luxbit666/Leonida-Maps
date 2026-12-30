@@ -6,15 +6,9 @@
  * 
  * This is the only place where the plugin writes game memory: one bit, only in the request with that id, and only while it is
  * still waiting. The machine code is checked first; on another game version the feature turns itself off. */
-#include <stdarg.h>
-#include <stdint.h>
-#include <stdio.h>
-#include <stdlib.h>
-#include <string.h>
-#include <windows.h>
-
 #include "game_module.h"
 #include "nav_wide.h"
+#include "plugin_util.h"
 
 #define RVA_LIMIT 0x07EB151u /* code that computes the limit */
 #define RVA_SLOTS 0x3A8DFEEu /* lea rbp,[rip+disp]: the first request slot */
@@ -42,31 +36,10 @@ static struct {
     int logged_ok, logged_miss, logged_retry;
 } n;
 
-static void nlog(const char *fmt, ...)
-{
-    char buf[256];
-    va_list ap;
-    va_start(ap, fmt);
-    int len = vsnprintf(buf, sizeof buf, fmt, ap);
-    va_end(ap);
-    if (len < 0)
-        return;
-    if ((size_t)len >= sizeof buf)
-        len = (int)sizeof buf - 1;
-    vise_str_view_t v = {buf, (size_t)len};
-    n.host->log(n.host->ctx, VISE_LOG_INFO, v);
-}
-
-static int rd(uintptr_t addr, void *dst, size_t len)
-{
-    SIZE_T got = 0;
-    return ReadProcessMemory(GetCurrentProcess(), (LPCVOID)addr, dst, len, &got) && got == len;
-}
-
 static int code_is(uintptr_t addr, const unsigned char *sig, size_t len)
 {
     unsigned char code[32];
-    return len <= sizeof code && rd(addr, code, len) && memcmp(code, sig, len) == 0;
+    return len <= sizeof code && read_mem(addr, code, len) && memcmp(code, sig, len) == 0;
 }
 
 static uintptr_t find_slots(uintptr_t base, uintptr_t size)
@@ -74,7 +47,7 @@ static uintptr_t find_slots(uintptr_t base, uintptr_t size)
     int32_t disp;
     if (size <= RVA_SLOTS + 32 || !code_is(base + RVA_LIMIT, SIG_LIMIT, sizeof SIG_LIMIT) ||
         !code_is(base + RVA_COPY, SIG_COPY, sizeof SIG_COPY) || !code_is(base + RVA_SLOTS, SIG_LEA, sizeof SIG_LEA) ||
-        !rd(base + RVA_SLOTS + 3, &disp, sizeof disp))
+        !read_mem(base + RVA_SLOTS + 3, &disp, sizeof disp))
         return 0;
     uintptr_t s = base + RVA_SLOTS + 7 + (intptr_t)disp;
     return s > base && s + SLOT_COUNT * SLOT_SIZE < base + size ? s : 0;
@@ -90,10 +63,8 @@ static void VISE_CALL on_wide(void *user, vise_str_view_t name, vise_str_view_t 
     size_t len = payload.len < sizeof buf - 1 ? payload.len : sizeof buf - 1;
     memcpy(buf, payload.data, len);
     buf[len] = 0;
-    const char *p = strstr(buf, "\"id\"");
-    if (!p || !(p = strchr(p, ':')))
-        return;
-    int32_t id = (int32_t)strtod(p + 1, NULL);
+    double v;
+    int32_t id = json_num(buf, "id", &v) ? (int32_t)v : 0;
     if (id <= 0)
         return;
     if (!n.slots) {
@@ -102,13 +73,13 @@ static void VISE_CALL on_wide(void *user, vise_str_view_t name, vise_str_view_t 
         if (!n.slots && retry) {
             if (!n.logged_retry) {
                 n.logged_retry = 1;
-                nlog("[LGPS] nav wide: module list not readable, trying again with the next request");
+                log_line(n.host, "[LGPS] nav wide: module list not readable, trying again with the next request");
             }
             return;
         }
         if (!n.slots) {
             n.disabled = 1;
-            nlog("[LGPS] nav wide: game version not supported, paths stay at 16 waypoints");
+            log_line(n.host, "[LGPS] nav wide: game version not supported, paths stay at 16 waypoints");
             return;
         }
     }
@@ -116,7 +87,7 @@ static void VISE_CALL on_wide(void *user, vise_str_view_t name, vise_str_view_t 
         uintptr_t s = n.slots + (uintptr_t)i * SLOT_SIZE;
         uint32_t used, ids[2];
         unsigned char flag;
-        if (!rd(s, &used, sizeof used) || !rd(s + OFF_ENGINE_ID, ids, sizeof ids) || !rd(s + OFF_FLAG, &flag, 1))
+        if (!read_mem(s, &used, sizeof used) || !read_mem(s + OFF_ENGINE_ID, ids, sizeof ids) || !read_mem(s + OFF_FLAG, &flag, 1))
             continue;
         if (!used || (int32_t)ids[1] != id)
             continue;
@@ -127,7 +98,7 @@ static void VISE_CALL on_wide(void *user, vise_str_view_t name, vise_str_view_t 
         if (WriteProcessMemory(GetCurrentProcess(), (LPVOID)(s + OFF_FLAG), &flag, 1, &put) && put == 1) {
             if (!n.logged_ok) {
                 n.logged_ok = 1;
-                nlog("[LGPS] nav wide: request %d set to 32 waypoints (slot %d)", (int)id, i);
+                log_line(n.host, "[LGPS] nav wide: request %d set to 32 waypoints (slot %d)", (int)id, i);
             }
             return;
         }
@@ -135,7 +106,7 @@ static void VISE_CALL on_wide(void *user, vise_str_view_t name, vise_str_view_t 
     }
     if (!n.logged_miss) {
         n.logged_miss = 1;
-        nlog("[LGPS] nav wide: request %d not found or already started, it stays at 16 waypoints", (int)id);
+        log_line(n.host, "[LGPS] nav wide: request %d not found or already started, it stays at 16 waypoints", (int)id);
     }
 }
 

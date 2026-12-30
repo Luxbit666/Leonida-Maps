@@ -941,7 +941,8 @@ function Drive.parked(at: Pt): boolean?
             end
         end
     end
-    return if dist2(share_from, at) < Calc.SPOT_SEEN then false else nil
+    local far = math.sqrt(dist2(share_from, at) ^ 2 + (share_from[3] - at[3]) ^ 2)
+    return if far < Calc.SPOT_SEEN then false else nil
 end
 
 function Drive.go(target: Pt, px: number, py: number, pz: number)

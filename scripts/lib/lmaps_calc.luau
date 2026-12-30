@@ -193,10 +193,6 @@ function Calc.walk_seconds(left: number, lift_s: number): number
     return left / Calc.walk_speed() + lift_s
 end
 
-function Calc.walk_minutes(left: number, lift_s: number, after: number?): number
-    return Calc.gmin(Calc.walk_seconds(left, lift_s), after)
-end
-
 function Calc.cap(s: string): string
     local a, b = string.byte(s, 1, 2)
     if a == nil or a < 0x80 then
@@ -619,13 +615,12 @@ local FEEL = {
     most = 8,
     get_car = 120,
 }
-local RECOMMEND_RENT = 10
 -- The current first choice gets this discount, so that two similar options do not keep swapping.
 local RECOMMEND_KEEP = 0.85
 local RECOMMEND_DETOUR = 1.3
 
 type RecommendIn = {
-    dist: number, cheap: any, easy: any, walk_s: number?, car_s: number?, bike_s: number?, fetch_m: number?, on: number?,
+    dist: number, cheap: any, easy: any, walk_s: number?, car_s: number?, bike_s: number?, fetch_m: number?, rent: number?, on: number?,
 }
 
 -- Orders the ways to travel. prev = the last result's `top`; pass nil for a new destination.
@@ -646,7 +641,7 @@ function Calc.recommend(q: RecommendIn, prev: number?): { top: number, order: { 
             [MODE.DRIVE] = if q.car_s ~= nil then FEEL.get_car + q.car_s * math.min(FEEL.most, FEEL.drive + q.dist / FEEL.drive_m) else nil,
         }
         if bike_all_s ~= nil then
-            feel[MODE.BIKE] = fetch_s * (FEEL.walk + (q.fetch_m :: number) * RECOMMEND_DETOUR / FEEL.walk_m) + (if q.fetch_m :: number > 0 then RECOMMEND_RENT * FEEL.dollar else 0)
+            feel[MODE.BIKE] = fetch_s * (FEEL.walk + (q.fetch_m :: number) * RECOMMEND_DETOUR / FEEL.walk_m) + (q.rent or 0) * FEEL.dollar
                 + (q.bike_s :: number) * math.min(FEEL.most, 1 + (q.dist / FEEL.bike_m) ^ 2)
         end
         local least = math.huge

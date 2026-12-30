@@ -25,10 +25,8 @@ export type Plan = {
     elevator: Elevator,
     enter: Door,
     exit: Door,
-    up: boolean,
     walk_in: number,
     walk_out: number,
-    trip_s: number,
 }
 
 export type Near = { elevator: Elevator, door: Door, dist: number }
@@ -66,8 +64,6 @@ for _, row in Data :: { string } do
         by_id[e.id] = e
     end
 end
-
-Elevator.list = list
 
 local function hdist(ax: number, ay: number, bx: number, by: number): number
     return math.sqrt((ax - bx) ^ 2 + (ay - by) ^ 2)
@@ -143,8 +139,7 @@ function Elevator.pick(from: { number }, to: { number }): (Plan?, string?)
             local walk_in = hdist(from[1], from[2], enter.x, enter.y)
             local walk_out = hdist(exit.x, exit.y, to[1], to[2])
             if best == nil or walk_in + walk_out < best.walk_in + best.walk_out then
-                best = { elevator = e, enter = enter, exit = exit, up = rise > 0, walk_in = walk_in, walk_out = walk_out,
-                    trip_s = Elevator.trip_seconds(exit.z - enter.z) }
+                best = { elevator = e, enter = enter, exit = exit, walk_in = walk_in, walk_out = walk_out }
             end
         end
     end

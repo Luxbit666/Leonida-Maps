@@ -43,6 +43,7 @@ export type Line = {
     kind: Kind,
     name: string,
     label: string,
+    model: string,
     loop_s: number,
     late_s: number,
     speed: number,
@@ -51,6 +52,7 @@ export type Line = {
     seg_y: { number },
     seg_z: { number },
     seg_stop: { number },
+    arrive_only: { boolean },
     cum_s: { number },
 }
 
@@ -70,7 +72,11 @@ export type Stop = {
 }
 
 export type Vehicle = { seg: number, x: number, y: number, z: number,
-    still: boolean }
+    still: boolean,
+    left: number,
+    near: boolean,
+    real: boolean?,
+    misses: number }
 
 export type Arrival = {
     line: number,
@@ -102,10 +108,10 @@ local keys: { string } = {}
 for i, d in Data.lines do
     local kind = KINDS[d.kind]
     local l: Line = {
-        key = d.key, kind = kind, name = d.name, label = string.format(kind.label, d.name),
+        key = d.key, kind = kind, name = d.name, label = string.format(kind.label, d.name), model = d.model,
         loop_s = d.loop_s, late_s = LATE_S[d.name] or 0,
         speed = 0,
-        seg_len = {}, seg_x = {}, seg_y = {}, seg_z = {}, seg_stop = {}, cum_s = {},
+        seg_len = {}, seg_x = {}, seg_y = {}, seg_z = {}, seg_stop = {}, arrive_only = {}, cum_s = {},
     }
     local n_stops, length = 0, 0.0
     for seg in string.gmatch(d.segs, "[^;]+") do
@@ -126,6 +132,9 @@ for i, d in Data.lines do
         total += (if before > 0 then kind.dwell_s else 0) + len / l.speed
         l.cum_s[k] = total
         before = l.seg_stop[k]
+        local n = k % #l.seg_len + 1
+        l.arrive_only[k] = n ~= k and before > 0 and l.seg_stop[n] > 0
+            and dist(l.seg_x[k], l.seg_y[k], l.seg_x[n], l.seg_y[n]) < kind.at_stop_m
     end
     lines[i] = l
     key_to_line[d.key] = i
@@ -212,6 +221,44 @@ local vehicles: { [number]: { Vehicle } } = {}
 local received_at = -1.0
 local STILL_V = 1.0
 
+local listed: { [string]: boolean } = {
+    ["684A6B97B6B0AC27"] = true,
+    ["FC6D3606FCE5C4B4"] = true,
+    ["0D9CA116D9C1B64A"] = true,
+    ["36D5B35F2DB4DECF"] = true,
+    ["8FDCF2BD589C7CA0"] = true,
+    ["2B33B0680B745963"] = true,
+}
+local CHECK_ARG = ""
+do
+    local models, seen = {}, {}
+    for _, l in lines do
+        if not seen[l.model] then
+            seen[l.model] = true
+            table.insert(models, l.model)
+        end
+    end
+    CHECK_ARG = table.concat(models, ",")
+end
+local CHECK_M = 80.0
+local REST_GAP, MOVE_GAP = 3.0, 20.0
+local CHECK_MISSES = 2
+local CHECK_WAIT = 3.0
+local CARRY = 5.0
+local check_off = false
+local asked_at: number? = nil
+
+local function at_start(l: Line, v: Vehicle): boolean
+    local i, p = v.seg + 1, (v.seg - 1) % #l.seg_len + 1
+    local d = dist(v.x, v.y, l.seg_x[p], l.seg_y[p])
+    return v.still and l.seg_stop[p] > 0 and d < l.kind.at_stop_m and d < dist(v.x, v.y, l.seg_x[i], l.seg_y[i])
+end
+
+local function to_seg_end(l: Line, v: Vehicle): number
+    local i = v.seg + 1
+    return if at_start(l, v) then l.seg_len[i] else math.min(dist(v.x, v.y, l.seg_x[i], l.seg_y[i]), l.seg_len[i])
+end
+
 -- Stores a reply from the plugin. now = the caller's clock in seconds.
 function Transit.update(reply: any, now: number): (boolean, string?)
     if type(reply) ~= "table" then
@@ -224,6 +271,7 @@ function Transit.update(reply: any, now: number): (boolean, string?)
         return false, "no routes"
     end
     local moved = math.max(0.3, now - received_at) * STILL_V
+    local carry = now - received_at <= CARRY
     for key, s in reply.routes do
         local li = key_to_line[key]
         if li ~= nil and type(s) == "string" then
@@ -233,8 +281,13 @@ function Transit.update(reply: any, now: number): (boolean, string?)
                 local g, x, y, z = string.match(veh, "([^,]+),([^,]+),([^,]+),([^,]+)")
                 if g ~= nil then
                     local vx, vy, was = tonumber(x) or 0, tonumber(y) or 0, old[#list + 1]
-                    table.insert(list, { seg = tonumber(g) or 0, x = vx, y = vy, z = tonumber(z) or 0,
-                        still = was == nil or math.abs(vx - was.x) + math.abs(vy - was.y) < moved })
+                    local v: Vehicle = { seg = tonumber(g) or 0, x = vx, y = vy, z = tonumber(z) or 0,
+                        still = was == nil or math.abs(vx - was.x) + math.abs(vy - was.y) < moved, left = 0, near = false, real = nil, misses = 0 }
+                    if was ~= nil and carry then
+                        v.near, v.real, v.misses = was.near, was.real, was.misses
+                    end
+                    v.left = to_seg_end(lines[li], v)
+                    table.insert(list, v)
                 end
             end
             vehicles[li] = list
@@ -242,6 +295,71 @@ function Transit.update(reply: any, now: number): (boolean, string?)
     end
     received_at = now
     return true, nil
+end
+
+function Transit.check_request(x: number, y: number, now: number): string?
+    local ok = not check_off and (asked_at == nil or now - asked_at <= CHECK_WAIT)
+    local any = false
+    for li, list in vehicles do
+        for _, v in list do
+            local near = dist(v.x, v.y, x, y) <= CHECK_M
+            any = any or near
+            v.near = near and ok and listed[lines[li].model] == true
+            if not v.near then
+                v.real, v.misses = nil, 0
+            end
+        end
+    end
+    if not any or check_off then
+        asked_at = nil
+        return nil
+    end
+    asked_at = asked_at or now
+    return CHECK_ARG
+end
+
+function Transit.check(reply: any): ({ { line: number, veh: Vehicle, d: number } }, { string })
+    local gone, new = {}, {}
+    if not reply.ok or type(reply.vehicles) ~= "table" then
+        check_off = reply.error == "game version not supported"
+        return gone, new
+    end
+    asked_at = nil
+    local cars: { [string]: { { number } } } = {}
+    for model, s in reply.vehicles do
+        cars[model] = {}
+        for x, y in string.gmatch(s, "([^,;]+),([^,;]+),[^,;]+") do
+            table.insert(cars[model], { tonumber(x) or 0, tonumber(y) or 0 })
+        end
+        if not listed[model] and #cars[model] > 0 then
+            listed[model] = true
+            table.insert(new, model)
+        end
+    end
+    for li, list in vehicles do
+        for _, v in list do
+            if not v.near then
+                continue
+            end
+            local d = math.huge
+            local same: { { number } } = cars[lines[li].model] or {}
+            for _, c in same do
+                d = math.min(d, dist(v.x, v.y, c[1], c[2]))
+            end
+            if d > (if v.still then REST_GAP else MOVE_GAP) then
+                v.misses += 1
+                if v.misses >= CHECK_MISSES and v.real ~= false then
+                    v.real = false
+                    table.insert(gone, { line = li, veh = v, d = d })
+                end
+            elseif v.still then
+                v.real, v.misses = true, 0
+            elseif v.real ~= false then
+                v.real, v.misses = nil, 0
+            end
+        end
+    end
+    return gone, new
 end
 
 function Transit.data_age(now: number): number
@@ -297,17 +415,12 @@ function Transit.stops_between(li: number, from_seg: number, to_seg: number): nu
     return count
 end
 
-local function to_seg_end(l: Line, v: Vehicle): number
-    local i = v.seg + 1
-    return math.min(dist(v.x, v.y, l.seg_x[i], l.seg_y[i]), l.seg_len[i])
-end
-
 -- Is this vehicle standing at the stop at the end of seg? It has to be still: a train that turns around
 -- at a terminus passes the platform first. The segment number may already have moved on while it still stands there.
 function Transit.at_stop(li: number, v: Vehicle, seg: number): boolean
     local l = lines[li]
     local nxt = (seg + 1) % #l.seg_len
-    if not v.still or (v.seg ~= seg and v.seg ~= nxt) then
+    if not v.still or (v.seg ~= seg and v.seg ~= nxt) or (v.seg == seg and at_start(l, v)) then
         return false
     end
     local d = dist(v.x, v.y, l.seg_x[seg + 1], l.seg_y[seg + 1])
@@ -317,9 +430,9 @@ end
 local function vehicle_eta(li: number, v: Vehicle, seg: number, age: number): (number, boolean)
     local l = lines[li]
     if v.still and (v.seg == seg or v.seg == seg + 1 or v.seg == 0) and Transit.at_stop(li, v, seg) then
-        return 0, true
+        return 0, v.real == true or not v.near
     end
-    return math.max(0, to_seg_end(l, v) / l.speed + Transit.ride_s(li, v.seg, seg) - age), false
+    return math.max(0, v.left / l.speed + Transit.ride_s(li, v.seg, seg) - age), false
 end
 
 local STAND_S = 15.0
@@ -341,7 +454,7 @@ function Transit.next_vehicle(li: number, seg: number, walk_s: number, now: numb
     for _, v in list do
         local eta, at = vehicle_eta(li, v, seg, age)
         first = math.min(first, eta)
-        if eta < best and Transit.can_catch(eta, walk_s) then
+        if eta < best and v.real ~= false and Transit.can_catch(eta, walk_s) then
             best, best_at = eta, at
         end
     end
@@ -383,6 +496,9 @@ function Transit.arrivals(stop: number, now: number, per_line: number?): { Arriv
         if list ~= nil then
             local mine: { Arrival } = {}
             for _, v in list do
+                if v.real == false then
+                    continue
+                end
                 local eta, at = vehicle_eta(sv.line, v, sv.seg, age)
                 table.insert(mine, { line = sv.line, name = l.name, eta_s = eta, at_stop = at })
             end
@@ -428,25 +544,16 @@ export type Bike = {
 
 export type Option = {
     legs: { Leg },
-    kind: Kind,
     aboard: boolean,
-    name: string,
-    label: string,
     board: number,
-    alight: number,
     walk1_m: number,
     bike: Bike?,
-    bike_s: number,
-    lift_s: number,
     walk2_m: number,
     bike2: Bike?,
     bike2_s: number,
-    wait_s: number,
-    ride_s: number,
     fare: number,
     total_s: number,
     score: number,
-    board_in_s: number,
     live: boolean,
 }
 
@@ -626,8 +733,6 @@ local function transfer_boards(rides: { Ride }, dest: { [number]: number }, walk
     return boards
 end
 
-local BIKE_NAMES: { [string]: string } = { bike = "Lombike", scooter = "Scooter", own = "Ride", personal = "Bike", car = "Car" }
-
 function Transit.bike_seconds(speed: number, x: number, y: number, tx: number, ty: number, to_stop: number?, from_stop: number?): number
     local k = BIKE_DETOUR
     if to_stop ~= nil then
@@ -652,8 +757,7 @@ end
 
 local function make_option(last: Ride, score: number, walk2: number, walk_speed: number, bike: Bike?, bike2: Bike?, bike2_s: number): Option
     local legs: { Leg } = {}
-    local names, labels = {}, {}
-    local walk1, lift, wait, ride = 0.0, 0.0, 0.0, 0.0
+    local walk1 = 0.0
     local r: Ride? = last
     local head = last
     while r ~= nil do
@@ -664,29 +768,13 @@ local function make_option(last: Ride, score: number, walk2: number, walk_speed:
         table.insert(legs, 1, { line = r.line, kind = l.kind, name = l.name, label = l.label, board = r.from.stop,
             alight = r.stop, bseg = r.from.seg, aseg = r.seg, walk_m = r.from.walk_m, lift_s = r.from.lift_s, bike_s = r.from.bike_s,
             wait_s = wait_s, ride_s = ride_s, fare = if r.from.since ~= nil then 0 else BOARD_FARE })
-        table.insert(names, 1, l.name)
-        table.insert(labels, 1, l.label)
         walk1 += r.from.walk_m
-        lift += r.from.lift_s
-        wait += wait_s
-        ride += ride_s
         r = r.from.prev
     end
     local total = last.t + walk2 / walk_speed + bike2_s
-    if bike ~= nil then
-        table.insert(names, 1, BIKE_NAMES[bike.kind])
-        table.insert(labels, 1, BIKE_NAMES[bike.kind])
-    end
-    if bike2 ~= nil then
-        table.insert(names, BIKE_NAMES[bike2.kind])
-        table.insert(labels, BIKE_NAMES[bike2.kind])
-    end
-    return { legs = legs, kind = legs[1].kind, name = table.concat(names, " + "), label = table.concat(labels, " + "),
-        board = legs[1].board, alight = last.stop, walk1_m = walk1, bike = bike, bike_s = legs[1].bike_s + bike2_s, lift_s = lift, walk2_m = walk2,
-        bike2 = bike2, bike2_s = bike2_s, wait_s = wait, ride_s = ride,
+    return { legs = legs, board = legs[1].board, walk1_m = walk1, bike = bike, walk2_m = walk2, bike2 = bike2, bike2_s = bike2_s,
         aboard = head.from.since ~= nil, fare = #legs * BOARD_FARE - (if head.from.since ~= nil then BOARD_FARE else 0) + rent(bike)
-            + rent(bike2), total_s = total, score = score, board_in_s = math.max(head.board_in, head.from.ready),
-        live = head.live }
+            + rent(bike2), total_s = total, score = score, live = head.live }
 end
 
 -- Plans from (ox, oy) to (dx, dy), best first.
@@ -741,7 +829,7 @@ function Transit.plan(ox: number, oy: number, dx: number, dy: number, now: numbe
             s = (s - 1) % n
         until l.seg_stop[s + 1] > 0 or s == v.seg
         boards[li] = { { stop = l.seg_stop[s + 1], seg = s, walk_m = 0, lift_s = 0, bike_s = 0, ride_m = 0, ready = 0, feel = 0, walked = 0, prev = nil,
-            since = math.max(0, Transit.ride_s(li, s, v.seg) - to_seg_end(l, v) / l.speed) } }
+            since = math.max(0, Transit.ride_s(li, s, v.seg) - v.left / l.speed) } }
     elseif bike ~= nil then
         radius = MAX_BIKE_M
     end
@@ -752,6 +840,9 @@ function Transit.plan(ox: number, oy: number, dx: number, dy: number, now: numbe
         local walked = walk + (if has < 1 then (1 - has) * Transit.walk_m(o.stop, sx, sy) else 0)
         local feel = walked * (per_m + more_m * walked) + first_ride(bike_s, o.dist) + has * rent(bike) * FEEL.dollar
         for _, sv in st.serves do
+            if lines[sv.line].arrive_only[sv.seg + 1] then
+                continue
+            end
             local list = boards[sv.line] or {}
             boards[sv.line] = list
             table.insert(list, { stop = o.stop, seg = sv.seg, walk_m = walk, lift_s = 0, bike_s = bike_s, ride_m = if bike ~= nil then o.dist else 0,
@@ -886,7 +977,7 @@ function Transit.add_bike(walk_opts: { Option }, bike_opts: { Option }, max: num
     if easy ~= nil then
         insert_option(walk_opts, easy)
     end
-    local extra = #walk_opts - (if cheap ~= nil and cheap.bike ~= nil and easy ~= nil then max - 1 else max)
+    local extra = #walk_opts - max
     for k = #walk_opts, 1, -1 do
         local op = walk_opts[k]
         if extra > 0 and op ~= cheap and op ~= easy then

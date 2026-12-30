@@ -8,10 +8,13 @@ local Trip = {}
 
 local TRANSIT_REQUEST = "lmaps.transit.request"
 local TRANSIT_REPLY = "lmaps.transit.vehicles"
+local REAL_REQUEST = "lmaps.vehicles.request"
+local REAL_REPLY = "lmaps.vehicles.list"
+local REAL_ID0 = 500000
 local OPTIONS_REFRESH = 2.0
 local BIKE_TIP_SAVES = 30.0
 local OUT_MAX = 500.0
-local MAX_OPTIONS = 3
+local MAX_OPTIONS = 5
 -- The trip survives a waypoint change if the new one is at most this much farther from the last stop.
 local DEST_SLACK = 100.0
 -- True while the player sits in a bus or train. IS_PED_IN_ANY_VEHICLE is false there.
@@ -80,6 +83,8 @@ local next_request = 0.0
 local next_plan = 0.0
 local request_id = 0
 local pending_reply: any = nil
+local real_id = REAL_ID0
+local pending_real: any = nil
 local trip: { [string]: any }? = nil
 local line_on = false
 local Shapes: any = nil
@@ -667,6 +672,11 @@ function Trip.init(host: { [string]: any })
             pending_reply = reply
         end
     end)
+    host.events.on(REAL_REPLY, function(reply: any)
+        if type(reply) == "table" and reply.id == real_id then
+            pending_real = reply
+        end
+    end)
 end
 
 function Trip.current(): { [string]: any }?
@@ -766,6 +776,18 @@ function Trip.tick(px: number, py: number, wx: number, wy: number, show: boolean
     driving: boolean?, car: { [string]: any }?)
     local clock = now()
     last_x, last_y = px, py
+    local real = pending_real
+    if real ~= nil then
+        pending_real = nil
+        local gone, new = Transit.check(real)
+        for _, model in new do
+            log("real vehicles of model " .. model .. " can be listed: checked from now on")
+        end
+        for _, g in gone do
+            log(string.format("no real %s at the record of %s at (%.1f, %.1f), %.0f m from the player, nearest one %.1f m off: not counted",
+                Transit.lines[g.line].kind.vehicle, Transit.lines[g.line].name, g.veh.x, g.veh.y, dist(g.veh.x, g.veh.y, px, py), g.d))
+        end
+    end
     local r = pending_reply
     local t = trip
     if r ~= nil then
@@ -777,6 +799,11 @@ function Trip.tick(px: number, py: number, wx: number, wy: number, show: boolean
             local ped = call("PLAYER::PLAYER_PED_ID", "->h")
             local x, y, z = call("ENTITY::GET_ENTITY_COORDS", "h,b->v3", ped, true)
             if type(x) == "number" and type(y) == "number" and type(z) == "number" then
+                local models = Transit.check_request(x, y, clock)
+                if models ~= nil then
+                    real_id += 1
+                    emit(REAL_REQUEST, { id = real_id, models = models })
+                end
                 if t ~= nil and watching(t) and r.routes[Transit.lines[t.line].key] ~= nil then
                     watch_vehicle(t, x, y, z)
                 end
@@ -846,6 +873,12 @@ function Trip.step(wx: number, wy: number, px: number, py: number, pz: number,
     tell_bike(tp, px, py, walk, by)
     line_watch(tp, px, py)
     local rem, bus, at = trip_remaining(tp, px, py, walk)
+    if at and not tp.at_stop and tp.phase == "wait" then
+        local d, v = Transit.nearest_vehicle(tp.line, tp.bx, tp.by, tp.bz, SAME_LEVEL)
+        if v ~= nil then
+            trip_log(tp, "%s is at the stop: segment %d (stop is %d), at (%.1f, %.1f), %.0f m from the boarding point", tp.name, v.seg, tp.bseg, v.x, v.y, d)
+        end
+    end
     tp.rem, tp.bus, tp.at_stop = rem, bus, at
     if tp.phase == "ride" then
         tp.out_on = nil

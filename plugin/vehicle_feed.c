@@ -10,16 +10,10 @@
  * Reply:    "lmaps.vehicles.list" { id = 7, ok = true, live = 231, vehicles = { ["51FE21298AB08763"] = "x,y,z;..." } }
  *           { id = 7, ok = false, error = "..." }
  * live = vehicles in the pool. Replies are at least REPLY_GAP seconds apart; only the latest request is answered. */
-#include <vise.h>
-
 #include <stddef.h>
-#include <stdint.h>
-#include <stdio.h>
-#include <stdlib.h>
-#include <string.h>
-#include <windows.h>
 
 #include "game_module.h"
+#include "plugin_util.h"
 #include "vehicle_feed.h"
 
 #define RVA_LOOKUP 0x03ED1F1u /* code that looks up a vehicle by its handle */
@@ -62,22 +56,10 @@ static char list[MAX_MODELS][MAX_STR + 1];
 static size_t list_len[MAX_MODELS];
 static char out_buf[VISE_EVENT_MAX_PAYLOAD_BYTES];
 
-static void vlog(const char *msg)
-{
-    vise_str_view_t s = {msg, strlen(msg)};
-    v.host->log(v.host->ctx, VISE_LOG_INFO, s);
-}
-
-static int rd(uintptr_t addr, void *dst, size_t n)
-{
-    SIZE_T got = 0;
-    return ReadProcessMemory(GetCurrentProcess(), (LPCVOID)addr, dst, n, &got) && got == n;
-}
-
 static uintptr_t find_cell(uintptr_t base, uintptr_t size)
 {
     unsigned char code[7 + sizeof SIG_TAIL];
-    if (size <= RVA_LOOKUP + sizeof code || !rd(base + RVA_LOOKUP, code, sizeof code) ||
+    if (size <= RVA_LOOKUP + sizeof code || !read_mem(base + RVA_LOOKUP, code, sizeof code) ||
         memcmp(code, SIG_HEAD, sizeof SIG_HEAD) != 0 || memcmp(code + 7, SIG_TAIL, sizeof SIG_TAIL) != 0)
         return 0;
     int32_t disp;
@@ -95,24 +77,9 @@ static void VISE_CALL on_request(void *user, vise_str_view_t name, vise_str_view
     memcpy(buf, payload.data, len);
     buf[len] = 0;
     v.req_id = 0;
-    v.nmodel = 0;
-    const char *p = strstr(buf, "\"id\"");
-    if (p && (p = strchr(p, ':')))
-        v.req_id = strtod(p + 1, NULL);
-    p = strstr(buf, "\"models\"");
-    if (p && (p = strchr(p, ':')) && (p = strchr(p, '"'))) {
-        p++;
-        while (*p && *p != '"' && v.nmodel < MAX_MODELS) {
-            char *end;
-            uint64_t m = strtoull(p, &end, 16);
-            if (end == p)
-                break;
-            v.model[v.nmodel++] = m;
-            p = end;
-            while (*p == ',' || *p == ' ')
-                p++;
-        }
-    }
+    json_num(buf, "id", &v.req_id);
+    const char *models = json_str(buf, "models");
+    v.nmodel = models ? json_hex(models, v.model, MAX_MODELS) : 0;
     v.pending = 1;
 }
 
@@ -132,7 +99,7 @@ static void reply(void)
 {
     uintptr_t pool = 0;
     pool_head h;
-    if (!rd(v.cell, &pool, 8) || !pool || !rd(pool, &h, sizeof h) || !h.items || !h.flags) {
+    if (!read_mem(v.cell, &pool, 8) || !pool || !read_mem(pool, &h, sizeof h) || !h.items || !h.flags) {
         reply_error("vehicle pool not ready");
         return;
     }
@@ -140,7 +107,7 @@ static void reply(void)
         reply_error("vehicle pool layout differs");
         return;
     }
-    if (!rd(h.flags, flags, h.cap * sizeof flags[0])) {
+    if (!read_mem(h.flags, flags, h.cap * sizeof flags[0])) {
         reply_error("vehicle pool not readable");
         return;
     }
@@ -148,13 +115,13 @@ static void reply(void)
     memset(list_len, 0, sizeof list_len);
     for (uint32_t i = 0; i < h.cap; i++) {
         unsigned char e[STRIDE];
-        if ((flags[i] & SLOT_MASK) != SLOT_MASK || !rd(h.items + (uint64_t)i * STRIDE, e, sizeof e) ||
+        if ((flags[i] & SLOT_MASK) != SLOT_MASK || !read_mem(h.items + (uint64_t)i * STRIDE, e, sizeof e) ||
             e[0x30] != TYPE_VEHICLE)
             continue;
         live++;
         uint64_t info, model;
         memcpy(&info, e + 0x20, 8);
-        if (!info || !rd(info + 0x60, &model, 8))
+        if (!info || !read_mem(info + 0x60, &model, 8))
             continue;
         for (int k = 0; k < v.nmodel; k++) {
             if (v.model[k] != model)
@@ -205,7 +172,8 @@ void vehicle_tick(double dt)
             return;
         }
         v.disabled = !v.cell;
-        vlog(v.cell ? "[LGPS] vehicle feed ready" : "[LGPS] vehicle feed off: game code differs (version not supported)");
+        log_line(v.host, v.cell ? "[LGPS] vehicle feed ready"
+                                : "[LGPS] vehicle feed off: game code differs (version not supported)");
     }
     if (v.disabled)
         reply_error("game version not supported");

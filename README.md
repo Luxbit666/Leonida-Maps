@@ -7,9 +7,13 @@ app, and compare buses, trains, walking, cycling and driving, with arrival times
 
 *A walking route that takes the elevator to the top of a tower.*
 
-| Compare ways to go | Follow the trip | See the line on the map |
+| Open the app | Compare ways to go | Choose a route |
 |---|---|---|
-| ![Picks page comparing transit, driving, cycling and walking](docs/images/picks.jpg) | ![Transit page with every step of a trip](docs/images/transit.jpg) | ![Map with a green transit line and a red walking line](docs/images/transit-line.jpg) |
+| ![Home page at night with the time, the destination box and the next coach](docs/images/home.jpg) | ![Picks page comparing two transit trips, driving, cycling and walking](docs/images/picks.jpg) | ![Transit page listing five routes with coloured line badges](docs/images/routes.jpg) |
+
+| Follow the trip | See the line on the map |
+|---|---|
+| ![Transit page on a train, showing every step of a trip with one transfer](docs/images/trip.jpg) | ![Map of Vice City with a green transit line](docs/images/transit-line.jpg) |
 
 Times are in game time. The game clock runs up to three times faster at night, so the same trip shows more minutes then.
 
@@ -32,10 +36,13 @@ gives you a reason to leave the car behind and see Leonida from a train window.
 - **Live arrival times.** Predictions come from where the vehicles really are, not from a timetable. In my tests the
   median error for buses was about 0.6 real minutes when the bus was 2 to 5 minutes away, and about 1 minute when it was
   5 to 10 minutes away.
+- **The next ride at a glance.** Near a stop, the home page shows the next vehicle and how long it will take to arrive.
 - **The whole trip, not just the ride.** Plans cover buses, trains and coaches, with up to one transfer, the fare, and the
   time spent walking, waiting and riding. Bus and train rides appear on the map as a green line before you leave.
+- **Up to five routes.** Coloured badges show the lines of each route. The selected route also shows how long you
+  walk, wait and ride. During a trip, **Other routes** lists alternatives without ending the trip.
 - **Guidance on the way.** Messages on your phone tell you when your vehicle is here, when to get off, and when you are on
-  the wrong line or have missed your stop.
+  the wrong line or have missed your stop. Waiting times are given in game time and in real time.
 - **Already on board?** Open the app on a moving bus or train and it plans from there.
 
 ### Walking in 3D
@@ -81,7 +88,7 @@ You can change your mind on the Picks page at any time, or select "End route" to
 ## Requirements
 
 - GTA VI build 1.0.2.1
-- [VISE](https://github.com/letilav0/VISE) 1.2.1
+- [VISE](https://github.com/letilav0/VISE) 1.2.2
 
 Tested with the Xbox Series version of the game, started through VODKA 0.9.2. Other versions are untested.
 
@@ -137,6 +144,8 @@ the plugin with `[LGPS]`.
 - **The app is not on the phone.** Check that every `lmaps_*.luau` file is in `scripts/lib/` and that `icon.png` and
   `splash.png` are in `scripts/leonida_maps/`.
 - **Icons are missing in the app.** Check that `shapes.png` is in `scripts/leonida_maps/`.
+- **The home page has a white background.** Check that `home_day.png`, `home_dusk.png` and `home_night.png` are in
+  `scripts/leonida_maps/`.
 - **The app is in English, but the game is not.** Chinese, Japanese, Korean and accented letters take a moment to prepare
   after the game starts. If the text stays English after you have changed the game language, restart the game.
 - **No lines and no live times.** The plugin is not running. Check that `lmaps_gps.asi` is in `plugins/` and restart the
@@ -150,23 +159,19 @@ To report a problem, open an issue with your game and VISE versions, where you w
 
 ## Known issues
 
-- Traffic and red lights can make a bus or coach ride a minute or two of real time longer than estimated. At night, that
-  can be more than half an hour on the game clock.
-- At Crosstown, the last stop of the Mule City Line, the app may tell you to get off too early. Wait until the train stops.
-- If a different line reaches your stop first, the app does not warn you until you are on it. Check the line before you
-  get on.
-- A few bus stops in the data may not exist in the game.
+- The speed of the game clock changes during the day, which makes small errors larger. The arrival time in the app can differ
+  noticeably from the time on the game clock when you arrive. For this reason, the waiting time in the messages at stops
+  and on the Transit page is also shown in real time.
+- On the Mule City Line, the app may tell you to get off too early at Crosstown and Tequesta.
 - Around water or large empty areas, walking routes can be much longer than necessary.
-- Driving and cycling estimates can be off, mostly on long drives that start in the city and on short rides to a station.
 
 ### Limits
 
 - Transit plans have at most one transfer.
+- Routes that are worse than walking are not listed.
 - Coach rides have no green line. The line the game shows on a coach is a driving route, not the way the coach goes.
-- A rental spot farther away may turn out to be empty. The app then guides you on foot.
 - VISE has room for a limited number of Chinese, Japanese and Korean characters, shared with other mods. After switching
   between these languages, the app may stay in English until you restart the game.
-- Japanese and Traditional Chinese have not been checked in the game yet.
 - Chinese, Japanese, Korean and some accented letters are drawn in a different font, without bold.
 
 ## Project layout

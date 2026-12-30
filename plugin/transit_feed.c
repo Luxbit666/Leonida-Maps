@@ -9,16 +9,8 @@
  * Reply:    "lmaps.transit.vehicles" { id = 7, ok = true, t = 123.4, routes = { ["9060820D"] = "seg,x,y,z,speed;..." } }
  *           { id = 7, ok = false, error = "..." }
  * Replies are at least REPLY_GAP seconds apart; only the latest request is answered. */
-#include <vise.h>
-
-#include <stdarg.h>
-#include <stdint.h>
-#include <stdio.h>
-#include <stdlib.h>
-#include <string.h>
-#include <windows.h>
-
 #include "game_module.h"
+#include "plugin_util.h"
 #include "transit_feed.h"
 
 #define RVA_LOOKUP 0x07B7000u /* function that looks up a line's vehicles */
@@ -41,38 +33,17 @@ static struct {
     double req_id;
     int all;
     int nreq;
-    uint32_t req[MAX_REQ_ROUTES];
+    uint64_t req[MAX_REQ_ROUTES];
 } t;
 
 static char req_buf[1024];
 static char out_buf[VISE_EVENT_MAX_PAYLOAD_BYTES];
 
-static void tlog(const char *fmt, ...)
-{
-    char buf[256];
-    va_list ap;
-    va_start(ap, fmt);
-    int n = vsnprintf(buf, sizeof buf, fmt, ap);
-    va_end(ap);
-    if (n < 0)
-        return;
-    if ((size_t)n >= sizeof buf)
-        n = (int)sizeof buf - 1;
-    vise_str_view_t v = {buf, (size_t)n};
-    t.host->log(t.host->ctx, VISE_LOG_INFO, v);
-}
-
-static int rd(uintptr_t addr, void *dst, size_t n)
-{
-    SIZE_T got = 0;
-    return ReadProcessMemory(GetCurrentProcess(), (LPCVOID)addr, dst, n, &got) && got == n;
-}
-
 static uintptr_t find_g_cell(uintptr_t base, uintptr_t size)
 {
     uintptr_t f = base + RVA_LOOKUP;
     unsigned char code[19];
-    if (size <= RVA_LOOKUP + 32 || !rd(f, code, sizeof code) || memcmp(code, SIG_HEAD, sizeof SIG_HEAD) != 0 ||
+    if (size <= RVA_LOOKUP + 32 || !read_mem(f, code, sizeof code) || memcmp(code, SIG_HEAD, sizeof SIG_HEAD) != 0 ||
         memcmp(code + 12, SIG_TAIL, sizeof SIG_TAIL) != 0)
         return 0;
     int32_t disp;
@@ -89,28 +60,10 @@ static void VISE_CALL on_request(void *user, vise_str_view_t name, vise_str_view
     memcpy(req_buf, payload.data, len);
     req_buf[len] = 0;
     t.req_id = 0;
-    const char *p = strstr(req_buf, "\"id\"");
-    if (p && (p = strchr(p, ':')))
-        t.req_id = strtod(p + 1, NULL);
-    t.all = 1;
-    t.nreq = 0;
-    p = strstr(req_buf, "\"routes\"");
-    if (p && (p = strchr(p, ':')) && (p = strchr(p, '"'))) {
-        p++;
-        if (strncmp(p, "all", 3) != 0) {
-            t.all = 0;
-            while (*p && *p != '"' && t.nreq < MAX_REQ_ROUTES) {
-                char *end;
-                unsigned long v = strtoul(p, &end, 16);
-                if (end == p)
-                    break;
-                t.req[t.nreq++] = (uint32_t)v;
-                p = end;
-                while (*p == ',' || *p == ' ')
-                    p++;
-            }
-        }
-    }
+    json_num(req_buf, "id", &t.req_id);
+    const char *routes = json_str(req_buf, "routes");
+    t.all = !routes || strncmp(routes, "all", 3) == 0;
+    t.nreq = t.all ? 0 : json_hex(routes, t.req, MAX_REQ_ROUTES);
     t.pending = 1;
 }
 
@@ -148,7 +101,7 @@ static int append_route(size_t pos, uint32_t key, uint32_t cnt, uintptr_t arr, i
     size_t str_start = pos;
     for (uint32_t i = 0; i < cnt && i < MAX_VEH; i++) {
         unsigned char rec[REC_SIZE];
-        if (!rd(arr + (uintptr_t)i * REC_SIZE, rec, sizeof rec))
+        if (!read_mem(arr + (uintptr_t)i * REC_SIZE, rec, sizeof rec))
             break;
         float x, y, z, spd;
         uint32_t idx;
@@ -176,8 +129,8 @@ static void reply(void)
     uintptr_t G = 0;
     uint32_t nb = 0;
     uintptr_t groups = 0;
-    if (!rd(t.g_cell, &G, 8) || !G || !rd(G + 0x2D0, &nb, 4) || !rd(G + 0x2D8, &groups, 8) || !groups || nb == 0 ||
-        nb > 4096) {
+    if (!read_mem(t.g_cell, &G, 8) || !G || !read_mem(G + 0x2D0, &nb, 4) || !read_mem(G + 0x2D8, &groups, 8) || !groups ||
+        nb == 0 || nb > 4096) {
         reply_error("transit table not ready");
         return;
     }
@@ -186,7 +139,7 @@ static void reply(void)
     int first = 1, truncated = 0;
     for (uint32_t gi = 0; gi < nb && !truncated; gi++) {
         unsigned char grp[0x190];
-        if (!rd(groups + (uintptr_t)gi * 0x190, grp, sizeof grp))
+        if (!read_mem(groups + (uintptr_t)gi * 0x190, grp, sizeof grp))
             continue;
         for (int s = 0; s < 16; s++) {
             /* The top bit of the control byte marks an empty slot. */
@@ -233,11 +186,11 @@ void transit_tick(double dt)
         }
         if (!t.g_cell) {
             t.disabled = 1;
-            tlog("[LGPS] transit feed off: game code differs (version not supported)");
+            log_line(t.host, "[LGPS] transit feed off: game code differs (version not supported)");
             reply_error("game version not supported");
             return;
         }
-        tlog("[LGPS] transit feed ready");
+        log_line(t.host, "[LGPS] transit feed ready");
     }
     reply();
 }

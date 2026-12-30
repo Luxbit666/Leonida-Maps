@@ -7,15 +7,8 @@
  *   vise.events.emit("lmaps.gps.start", { slot = 2, colour = 0, flags = 1, points = { "x1,y1,z1,x2,...", ... } })
  * points can also be plain numbers, but an event only holds 512 values. Without points, x, y, z is the destination.
  * settings, sxor, sxor2, pb8, pc and p10 set fields of unknown meaning and are not used by the mod. */
-#include <vise.h>
-
-#include <stdarg.h>
-#include <stdint.h>
-#include <stdio.h>
-#include <stdlib.h>
-#include <string.h>
-
 #include "nav_wide.h"
+#include "plugin_util.h"
 #include "transit_feed.h"
 #include "vehicle_feed.h"
 
@@ -94,40 +87,6 @@ static struct {
 
 static char payload_buf[VISE_EVENT_MAX_PAYLOAD_BYTES + 1];
 
-static void logf_info(const char *fmt, ...)
-{
-    char buf[256];
-    va_list ap;
-    va_start(ap, fmt);
-    int n = vsnprintf(buf, sizeof buf, fmt, ap);
-    va_end(ap);
-    if (n < 0)
-        return;
-    if ((size_t)n >= sizeof buf)
-        n = (int)sizeof buf - 1;
-    vise_str_view_t v = {buf, (size_t)n};
-    g.host->log(g.host->ctx, VISE_LOG_INFO, v);
-}
-
-/* Enough JSON for a table written by Luau: finds "key" and reads the number after the colon. */
-static int json_num(const char *s, const char *key, double *out)
-{
-    char pat[48];
-    snprintf(pat, sizeof pat, "\"%s\"", key);
-    const char *p = strstr(s, pat);
-    if (!p)
-        return 0;
-    p = strchr(p + strlen(pat), ':');
-    if (!p)
-        return 0;
-    char *end;
-    double v = strtod(p + 1, &end);
-    if (end == p + 1)
-        return 0;
-    *out = v;
-    return 1;
-}
-
 static uint32_t json_u32(const char *s, const char *key, uint32_t dflt)
 {
     double v;
@@ -171,7 +130,7 @@ static void VISE_CALL on_event(void *user, vise_str_view_t name, vise_str_view_t
     json_num(s, "slot", &v);
     /* The game does not check the slot; 4 and up read outside its table and crash. */
     if (!(v >= 0 && v < SLOTS)) {
-        logf_info("[LGPS] start ignored: slot %.0f is not 0-%d", v, SLOTS - 1);
+        log_line(g.host, "[LGPS] start ignored: slot %.0f is not 0-%d", v, SLOTS - 1);
         return;
     }
     request *r = &g.req[(int)v];
@@ -228,7 +187,7 @@ static void run_request(int slot, const request *r)
     memset(params, 0, sizeof params);
     vise_status_t st = call_with_struct(H_INIT_PARAMS, params);
     if (st != VISE_OK) {
-        logf_info("[LGPS] init params failed: %d", (int)st);
+        log_line(g.host, "[LGPS] init params failed: %d", (int)st);
         return;
     }
     put_u32(params, 0x08, (uint32_t)slot);
@@ -243,17 +202,17 @@ static void run_request(int slot, const request *r)
         settings.header = &T_SETTINGS;
         st = call_with_struct(H_INIT_SETTINGS, &settings);
         if (st != VISE_OK) {
-            logf_info("[LGPS] init settings failed: %d", (int)st);
+            log_line(g.host, "[LGPS] init settings failed: %d", (int)st);
             return;
         }
         unsigned char *b = (unsigned char *)&settings;
         if (!g.logged_defaults) {
             g.logged_defaults = 1;
-            logf_info("[LGPS] settings defaults: +08=%08X +3C=%08X m10=%016llX m18=%08X m20=%016llX m28=%08X "
-                      "m30=%016llX m38=%08X",
-                      get_u32(b, 0x08), get_u32(b, 0x3C), (unsigned long long)get_u64(b, 0x10), get_u32(b, 0x18),
-                      (unsigned long long)get_u64(b, 0x20), get_u32(b, 0x28), (unsigned long long)get_u64(b, 0x30),
-                      get_u32(b, 0x38));
+            log_line(g.host, "[LGPS] settings defaults: +08=%08X +3C=%08X m10=%016llX m18=%08X m20=%016llX m28=%08X "
+                             "m30=%016llX m38=%08X",
+                             get_u32(b, 0x08), get_u32(b, 0x3C), (unsigned long long)get_u64(b, 0x10), get_u32(b, 0x18),
+                             (unsigned long long)get_u64(b, 0x20), get_u32(b, 0x28), (unsigned long long)get_u64(b, 0x30),
+                             get_u32(b, 0x38));
         }
         put_u32(b, 0x08, get_u32(b, 0x08) ^ r->sxor);
         put_u32(b, 0x3C, get_u32(b, 0x3C) ^ r->sxor2);
@@ -291,8 +250,8 @@ static void run_request(int slot, const request *r)
     }
 
     st = call_with_struct(H_START, params);
-    logf_info("[LGPS] start slot=%d flags=%u settings=%d s08=%08X s3C=%08X points=%d (pb8=%u pc=%u p10=%u) -> %d",
-              slot, r->flags, r->use_settings, s8, s3c, r->npts, r->pb8, r->pc, r->p10, (int)st);
+    log_line(g.host, "[LGPS] start slot=%d flags=%u settings=%d s08=%08X s3C=%08X points=%d (pb8=%u pc=%u p10=%u) -> %d",
+                     slot, r->flags, r->use_settings, s8, s3c, r->npts, r->pb8, r->pc, r->p10, (int)st);
 }
 
 static void VISE_CALL on_tick(void *user, double dt)
@@ -327,7 +286,7 @@ VISE_PLUGIN_ENTRY(const vise_host_api_v1 *host, vise_plugin_info_v1 *info)
         host->query_capability(host->ctx, cap_e, &present);
     }
     if (!g.has_natives || !present) {
-        logf_info("[LGPS] missing capability: natives=%d events=%d", g.has_natives, (int)present);
+        log_line(g.host, "[LGPS] missing capability: natives=%d events=%d", g.has_natives, (int)present);
         g.host = NULL;
         return VISE_ERR_UNAVAILABLE;
     }
@@ -346,9 +305,9 @@ VISE_PLUGIN_ENTRY(const vise_host_api_v1 *host, vise_plugin_info_v1 *info)
     int transit = transit_init(host);
     int wide = nav_wide_init(host);
     int vehicles = vehicle_init(host);
-    logf_info("[LGPS] ready: listening for lmaps.gps.start%s%s%s", transit ? ", lmaps.transit.request" : "",
-              wide ? ", lmaps.nav.wide" : "", vehicles ? ", lmaps.vehicles.request" : "");
-    static const char NAME[] = "Leonida Maps GPS", VER[] = "0.5.0", AUTHOR[] = "Luxbit666";
+    log_line(g.host, "[LGPS] ready: listening for lmaps.gps.start%s%s%s", transit ? ", lmaps.transit.request" : "",
+                     wide ? ", lmaps.nav.wide" : "", vehicles ? ", lmaps.vehicles.request" : "");
+    static const char NAME[] = "Leonida Maps GPS", VER[] = "0.5.1", AUTHOR[] = "Luxbit666";
     *info = (vise_plugin_info_v1){sizeof(*info), VISE_ABI_MAJOR, VISE_ABI_MINOR,
                                   {NAME, sizeof NAME - 1}, {VER, sizeof VER - 1}, {AUTHOR, sizeof AUTHOR - 1}};
     return VISE_OK;

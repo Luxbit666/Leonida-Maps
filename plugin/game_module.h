@@ -1,4 +1,4 @@
-/* game_module: finds the game executable among the loaded modules, for the three features that read game memory.
+/* game_module: finds the game executable among the loaded modules and reads its memory, for three features.
  * The image has a different name and address each time, so "check" compares the machine code of every module and returns
  * the address it wants, or 0. When the module list itself cannot be read, *retry is 1 and the next request tries again. */
 #pragma once
@@ -22,4 +22,10 @@ static uintptr_t game_find(uintptr_t (*check)(uintptr_t base, uintptr_t size), i
         found = check((uintptr_t)me.modBaseAddr, me.modBaseSize);
     CloseHandle(snap);
     return found;
+}
+
+static int read_mem(uintptr_t addr, void *dst, size_t len)
+{
+    SIZE_T got = 0;
+    return ReadProcessMemory(GetCurrentProcess(), (LPCVOID)addr, dst, len, &got) && got == len;
 }
